@@ -112,7 +112,7 @@ impl Studio {
         self.pick_folder(tr("settings.choose"), window, cx, |s, folder, window, cx| s.use_content(folder, window, cx));
     }
 
-    fn pick_folder(
+    pub(super) fn pick_folder(
         &self,
         prompt: &'static str,
         window: &mut Window,
@@ -139,7 +139,7 @@ impl Studio {
         if self.job.is_some() || self.agent_busy() || self.syncing.is_some() {
             return self.tell(tr("settings.busy").into(), true, window, cx);
         }
-        self.settings.content = Some(folder.clone());
+        (self.settings.content, self.settings.workspace) = (Some(folder.clone()), None);
         self.save_settings(cx);
         self.open_root(Some(folder), window, cx);
         self.prefs = None;
@@ -206,7 +206,7 @@ impl Studio {
         let field = |glyph, title, tip| div().flex().flex_col().gap(px(5.)).child(heading(glyph, title, tip));
         let line = || div().flex().items_center().gap(px(8.)).min_h(px(28.));
         let typed = p.address.read(cx).value().trim().to_string();
-        let folder = self.root.as_ref().map(|r| system::tidy(r));
+        let folder = self.settings.main().or(self.root.clone()).map(|r| system::tidy(&r));
 
         let content = field("folder", tr("settings.folder"), tr("settings.folder.tip")).child(
             line()
@@ -228,6 +228,8 @@ impl Studio {
             .click_if(!p.checking && !typed.is_empty() && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx)));
         let repo = field("branch", tr("settings.repo"), tr("settings.repo.tip"))
             .child(line().child(div().flex_1().min_w_0().child(Input::new(&p.address).h(px(28.)).text_size(px(12.)))).child(save));
+        // a workspace need not be a repository, and must not change the one around it
+        let own_repo = self.main_of().is_none() || self.root.as_deref().is_some_and(git::is_repo);
         // nothing chosen yet: how to get the folder
         let command = format!("git clone --config core.autocrlf=false {}", git::CONTENT);
         let get = div().flex().flex_col().gap(px(5.)).child(note(tr("settings.get_content"))).child(
@@ -238,7 +240,7 @@ impl Studio {
                         .click(cx.listener(move |s, _, _, cx| s.copy("copy-clone", command.clone(), cx))),
                 ),
         );
-        let app = self.root.as_ref().and_then(|r| studio::settings::mobile(self.settings.mobile.as_deref(), r)).map(|m| system::tidy(&m));
+        let app = self.settings.main().or(self.root.clone()).as_ref().and_then(|r| studio::settings::mobile(self.settings.mobile.as_deref(), r)).map(|m| system::tidy(&m));
         let mobile = field("phone", tr("settings.mobile"), tr("settings.mobile.tip")).child(
             line()
                 .child(
@@ -305,7 +307,7 @@ impl Studio {
                 )
             })
             .child(content)
-            .map(|d| if self.root.is_some() { d.child(repo).child(mobile) } else { d.child(get) })
+            .map(|d| if self.root.is_some() { d.when(own_repo, |d| d.child(repo)).child(mobile) } else { d.child(get) })
             .child(agent)
             .when(self.root.is_some(), |d| d.child(self.tools_field(p, cx)))
             .child(self.update_field(cx))

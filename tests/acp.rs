@@ -23,7 +23,7 @@ impl Talk {
     fn new(agent: &str, mode: Mode, resume: Option<&str>) -> Self {
         let pick = Pick::default();
         let (root, mobile) = (Path::new("/content"), Some(Path::new("/mobile")));
-        let acp = Acp::new(by_id(agent), &Start { root, mobile, ep: "27_acara", mode, pick: &pick, resume });
+        let acp = Acp::new(by_id(agent), &Start { root, main: None, mobile, ep: "27_acara", mode, pick: &pick, resume });
         Self { acp, session: Session::default(), sent: vec![], log: vec![] }
     }
 
@@ -180,7 +180,7 @@ fn it_is_made_to_ask_whatever_its_own_settings_say() {
     let options = json!([{"id": "edit_approval_policy", "currentValue": "session"}]);
     t.ok(2, json!({"sessionId": "s", "modes": modes, "configOptions": options}));
     assert_eq!(t.methods()[2..], ["session/set_mode", "session/set_config_option", "session/prompt"]);
-    let cmd = by_id("opencode").command("opencode".into(), &Start { root: Path::new("/content"), mobile: None, ep: "x", mode: Mode::Auto, pick: &Pick::default(), resume: None });
+    let cmd = by_id("opencode").command("opencode".into(), &Start { root: Path::new("/content"), main: None, mobile: None, ep: "x", mode: Mode::Auto, pick: &Pick::default(), resume: None });
     assert!(cmd.args == ["acp"] && cmd.env[0].1.contains(r#""bash":"ask""#));
 }
 

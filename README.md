@@ -73,6 +73,7 @@ Klik **+** (⌘N), tulis satu clue, lalu Create. Claude yang memilih nama folder
 
 Kalau naskah pertamanya gagal, pakai **Retry**, pilih agent lain, atau hapus episodenya.
 
+- **Category** (kanan atas, tanda #): satu kategori per episode, namanya bebas. Kategori yang sudah dipakai muncul sebagai pilihan. Tombolnya ada di bawah kolom pencarian; klik untuk melihat episode kategori itu saja. Tandanya disimpan di `metadata.json`.
 - **Archive** (di baris daftar saat pointer di atasnya, atau di kanan atas): episode hilang dari daftar, foldernya tidak dipindah. Yang diarsipkan terlihat lewat tombol arsip di bawah daftar, dan bisa dikembalikan dari sana. Tandanya disimpan di `metadata.json`.
 - **Delete** (kanan atas): setelah kamu setuju, folder episode dan sesi agent-nya pindah ke Trash atau Recycle Bin, jadi masih bisa dikembalikan.
 
@@ -134,6 +135,17 @@ Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan peri
 ![Izin](docs/permission.jpg)
 
 Sesi tersimpan di komputer ini, tidak ikut ke repo (di macOS: `~/Library/Application Support/SambasKu Studio/sessions`). Setelah aplikasi ditutup, pesan berikutnya melanjutkan sesi yang sama.
+
+## Workspace
+
+Nama di atas kolom pencarian menunjukkan episode siapa yang sedang dibuka. **Main content** adalah repo konten utama dan selalu jadi default. Klik namanya untuk pindah atau membuat workspace sendiri.
+
+- Workspace adalah folder terpisah dengan `videos/`, `notes.md`, dan aturannya sendiri di `AGENTS.md`. Nomor episodenya mulai dari 01, dan sesi agent-nya juga terpisah.
+- Engine, panduan, karakter, dan musik tersambung ke repo utama, tidak disalin. Begitu repo utama di-pull, semua workspace ikut terbaru. Di Windows, file seperti `SKILL.md` disalin ulang setiap kali workspace dibuka.
+- Agent diberi tahu bahwa isi repo utama hanya untuk dibaca. Studio menolak perubahan file di sana lewat alat edit agent. Perintah terminal tetap mengikuti mode izin, jadi periksa perintahnya sebelum memilih Allow, terutama di mode `Auto`.
+- Masukan yang ditulis di Library sebuah workspace menjadi aturan workspace itu saja. Karakter dan musik baru ditambahkan dari **Main content**.
+- Workspace belum menjadi repo Git. Kalau mau disimpan di GitHub, jalankan `git init` di foldernya; `.gitignore`-nya sudah melewatkan semua yang dipinjam. Di komputer lain, clone lalu pilih **Open existing...**, dan Studio menyambungkannya ke repo utama di sana.
+- Tanda silang di daftar hanya mengeluarkan workspace dari daftar, foldernya tetap ada.
 
 ## Library (⌘0)
 

@@ -1,6 +1,7 @@
 //! What the app remembers between runs: where the content is and how the agent may work.
 use crate::agent::{self, Agent, Mode};
 use crate::models::Pick;
+use crate::workspace::is_workspace;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,10 @@ pub struct Settings {
     file: PathBuf,
     /// the content repository on this computer
     pub content: Option<PathBuf>,
+    /// the other places with episodes, as they were added
+    pub workspaces: Vec<PathBuf>,
+    /// the one that is open; None is the content repository itself
+    pub workspace: Option<PathBuf>,
     /// the code of the mobile app on this computer, when it was chosen
     pub mobile: Option<PathBuf>,
     pub agent: &'static Agent,
@@ -38,6 +43,8 @@ impl Settings {
         Self {
             file,
             content: read["content"].as_str().map(PathBuf::from),
+            workspaces: read["workspaces"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(PathBuf::from)).collect(),
+            workspace: read["workspace"].as_str().map(PathBuf::from),
             mobile: read["mobile"].as_str().map(PathBuf::from),
             agent: agent::by_id(read["agent"].as_str().unwrap_or_default()),
             modes,
@@ -79,13 +86,19 @@ impl Settings {
     pub fn save(&self) -> io::Result<()> {
         let modes: BTreeMap<&String, &str> = self.modes.iter().map(|(id, m)| (id, m.id())).collect();
         let picks: BTreeMap<&String, Value> = self.picks.iter().map(|(id, p)| (id, p.write())).collect();
-        let body = json!({ "content": self.content, "mobile": self.mobile, "agent": self.agent.id, "modes": modes, "picks": picks, "sounds": self.sounds });
+        let body = json!({ "content": self.content, "workspaces": self.workspaces, "workspace": self.workspace, "mobile": self.mobile, "agent": self.agent.id, "modes": modes, "picks": picks, "sounds": self.sounds });
         fs::create_dir_all(self.home())?;
         crate::write_atomic(&self.file, (serde_json::to_string_pretty(&body)? + "\n").as_bytes())
     }
 
-    /// The folder to open: $SAMBASKU_ROOT for a trial run, else the chosen one while it still holds the content.
+    /// The folder to open: the chosen workspace while it is there, else the content repository.
     pub fn root(&self) -> Option<PathBuf> {
+        let main = self.main()?;
+        Some(self.workspace.clone().filter(|w| is_workspace(w)).unwrap_or(main))
+    }
+
+    /// The content repository: $SAMBASKU_ROOT for a trial run, else the chosen one while it still holds the content.
+    pub fn main(&self) -> Option<PathBuf> {
         let trial = env::var_os("SAMBASKU_ROOT").map(PathBuf::from);
         trial.or_else(|| self.content.clone()).filter(|p| is_content(p))
     }

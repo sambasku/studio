@@ -84,7 +84,7 @@ impl Studio {
             return;
         };
         let (mode, pick) = (self.settings.mode_of(agent), Pick::default());
-        let start = Start { root: &root, mobile: None, ep: library::ID, mode, pick: &pick, resume: None };
+        let start = Start { root: &root, main: None, mobile: None, ep: library::ID, mode, pick: &pick, resume: None };
         let opened = job::talk(&agent.command(program, &start));
         let bridge = agent.bridge(&start);
         if let Some(c) = &mut self.choosing {

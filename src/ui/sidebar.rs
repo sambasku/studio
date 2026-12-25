@@ -44,6 +44,7 @@ impl Studio {
                                     .click(cx.listener(|s, _, window, cx| s.start_create(window, cx))),
                             ),
                     )
+                    .child(self.space_row(cx).ml(px(-7.)).mr(px(-7.)))
                     .child(Input::new(&self.search).prefix(icon("search", 12., DIM)).h(px(26.)).text_size(px(12.)))
                     .children(self.category_bar(cx)),
             )
@@ -55,7 +56,7 @@ impl Studio {
                     .min_h_0()
                     .px(px(6.))
                     .child(rows.size_full().track_scroll(self.episode_scroll.clone()))
-                    .when(count == 0, |d| d.child(note(tr("sidebar.nothing")).px(px(8.))))
+                    .when(count == 0, |d| d.child(note(tr(if self.episodes.is_empty() { "sidebar.empty" } else { "sidebar.nothing" })).absolute().top_0().px(px(8.))))
                     .child(scroll_mark(&self.episode_scroll)),
             )
             .children(self.update_row(cx))

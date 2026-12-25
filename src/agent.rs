@@ -43,6 +43,8 @@ const OPENCODE_ASKS: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetc
 #[derive(Clone, Copy)]
 pub struct Start<'a> {
     pub root: &'a Path,
+    /// the content folder, when the root is a workspace that borrows from it
+    pub main: Option<&'a Path>,
     /// the code of the mobile app, to look things up in
     pub mobile: Option<&'a Path>,
     /// the episode the session belongs to
@@ -51,6 +53,14 @@ pub struct Start<'a> {
     pub pick: &'a Pick,
     /// continues an earlier session with everything it knows
     pub resume: Option<&'a str>,
+}
+
+impl Start<'_> {
+    /// What the agent may look at without asking, and not change.
+    pub fn kept(&self) -> Vec<PathBuf> {
+        let borrowed = self.main.map(|m| crate::workspace::borrowed(self.root, m)).unwrap_or_default();
+        self.mobile.iter().chain(&self.main).map(|p| p.to_path_buf()).chain(borrowed).collect()
+    }
 }
 
 /// The first one is the default. Another agent with the Agent Client Protocol is one more line.
@@ -160,7 +170,7 @@ impl Agent {
     }
 
     pub fn command(&self, program: PathBuf, start: &Start) -> Cmd {
-        let Start { root, mobile, ep, mode, pick, resume } = *start;
+        let Start { root, main, mobile, ep, mode, pick, resume } = *start;
         if let Speaks::Acp { args, env, .. } = self.speaks {
             return Cmd { program, args: args.iter().map(|a| a.to_string()).collect(), cwd: root.into(), env: env.to_vec() };
         }
@@ -186,9 +196,10 @@ impl Agent {
         ]
         .map(String::from)
         .to_vec();
-        args.extend(["--append-system-prompt".into(), scope(ep, mobile)]);
-        if let Some(m) = mobile {
-            args.extend(["--settings".into(), look_only(m)]);
+        args.extend(["--append-system-prompt".into(), scope(ep, mobile, main)]);
+        let kept = start.kept();
+        if !kept.is_empty() {
+            args.extend(["--settings".into(), look_only(&kept)]);
         }
         for (name, value) in [("--model", &pick.model), ("--effort", &pick.effort)] {
             args.extend(value.iter().flat_map(|v| [name.to_string(), v.clone()]));
@@ -207,15 +218,19 @@ fn in_chatgpt() -> Option<PathBuf> {
     [Path::new("/").join(inside), home.join(inside)].into_iter().find(|p| crate::system::MAC && p.is_file())
 }
 
-/// Claude's rules for a folder outside the content: read it without asking, change nothing in it.
-fn look_only(folder: &Path) -> String {
-    // two slashes start an absolute path there, and C:\x is written /c/x
-    let path = folder.to_string_lossy().replace('\\', "/");
-    let path = match path.split_once(":/") {
-        Some((drive, rest)) => format!("/{}/{rest}", drive.to_lowercase()),
-        None => path,
+/// Claude's rules for what does not belong to the episodes: read it without asking, change nothing in it.
+fn look_only(kept: &[PathBuf]) -> String {
+    let rule = |what: &str, p: &PathBuf| {
+        // two slashes start an absolute path there, and C:\x is written /c/x
+        let path = p.to_string_lossy().replace('\\', "/");
+        let path = match path.split_once(":/") {
+            Some((drive, rest)) => format!("/{}/{rest}", drive.to_lowercase()),
+            None => path,
+        };
+        format!("{what}(/{path}{})", if p.is_file() { "" } else { "/**" })
     };
-    json!({"permissions": {"allow": [format!("Read(/{path}/**)")], "deny": [format!("Edit(/{path}/**)")]}}).to_string()
+    let all = |what: &str| kept.iter().map(|p| rule(what, p)).collect::<Vec<_>>();
+    json!({"permissions": {"allow": all("Read"), "deny": all("Edit")}}).to_string()
 }
 
 // -------------------------------------------------------------------- what it is asked to do
@@ -236,6 +251,22 @@ const LIBRARY: &str = "You work inside SambasKu Studio. This session is about wh
                        belong. Ask when a wish contradicts another rule. Do not change or render episodes in videos/. End with \
                        a short list of what is different from now on, and in which files. Answer in Indonesian.";
 
+/// The same in a workspace, where the guides are borrowed.
+const LIBRARY_HERE: &str = "You work inside SambasKu Studio. This session is about what all episodes of this workspace share. \
+                            What the user writes here is feedback for all later episodes, and it is their permission to write \
+                            it down. Read AGENTS.md and SKILL.md first, then put the rule into the last section of AGENTS.md, \
+                            in place of what it replaces. Files the user gives are copies in work/inbox. A new character or \
+                            song belongs in the main content folder: say so, and that it can be added after switching to it \
+                            in Studio. Do not change or render episodes in videos/. End with a short list of what is different \
+                            from now on. Answer in Indonesian.";
+
+/// Said in every session of a workspace.
+const WORKSPACE: &str = "This folder is a workspace: engine/, skill/, SKILL.md, AGENTS.main.md, style_tokens.json, .agents/, \
+                         .venv-video/ and most of asset_library/ lead to the main content folder {main}, which other people \
+                         use. Read them and run the scripts, but never change, add or delete anything in them, also not \
+                         through a command. Where a guide says to write a lesson into SKILL.md or skill/, write it into the \
+                         last section of this workspace's AGENTS.md instead.";
+
 /// What the person wrote in the library, with what they gave and what they had open.
 pub fn library_prompt(text: &str, guide: Option<&str>, files: &[String]) -> String {
     let mut all = text.to_string();
@@ -249,8 +280,16 @@ pub fn library_prompt(text: &str, guide: Option<&str>, files: &[String]) -> Stri
 }
 
 /// Said to every session, so a short "make it funnier" is about the right episode and stays inside it.
-pub fn scope(ep: &str, mobile: Option<&Path>) -> String {
-    let about = if ep == library::ID { LIBRARY.into() } else { episode_scope(ep) };
+pub fn scope(ep: &str, mobile: Option<&Path>, main: Option<&Path>) -> String {
+    let about = match main {
+        _ if ep != library::ID => episode_scope(ep),
+        Some(_) => LIBRARY_HERE.into(),
+        None => LIBRARY.into(),
+    };
+    let about = match main {
+        Some(m) => format!("{about} {WORKSPACE}").replace("{main}", &m.display().to_string()),
+        None => about,
+    };
     match mobile {
         Some(m) => format!(
             "{about} The code of the mobile app is in {}, which is what the guides call ../mobile. Look up the app's texts, \

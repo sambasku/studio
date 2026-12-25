@@ -21,6 +21,7 @@ mod video;
 #[cfg(target_os = "macos")]
 mod video_mac;
 mod widgets;
+mod workspaces;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -33,6 +34,7 @@ use library_page::Shelf;
 use model_page::Choosing;
 use settings_page::Prefs;
 use updates::Update;
+use workspaces::Spaces;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -196,6 +198,7 @@ pub struct Studio {
     /// the episode that goes to the Trash when the person says so
     deleting: Option<String>,
     sorting: Option<Sorting>,
+    spaces: Option<Spaces>,
     /// how; a test must not fill the real Trash
     trash: fn(&Path) -> std::io::Result<()>,
     /// the list shows the archived ones
@@ -443,6 +446,7 @@ impl Studio {
             choosing: None,
             deleting: None,
             sorting: None,
+            spaces: None,
             trash: assets::trash,
             archive: false,
             signing: None,
@@ -476,6 +480,11 @@ impl Studio {
     fn open_root(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let all = root.as_deref().map(episode::load_all).unwrap_or_default();
         self.root = root;
+        // the engine and the guides of a workspace are those of the main folder
+        let connected = match (&self.root, self.main_of()) {
+            (Some(space), Some(main)) => studio::workspace::connect(space, &main),
+            _ => Ok(()),
+        };
         self.shelf = Shelf::default();
         self.agents.clear();
         self.load_agents();
@@ -501,13 +510,16 @@ impl Studio {
         self.look_at_git(cx);
         self.look_at_github(cx);
         self.check_tools(cx);
+        if let Err(e) = connected {
+            self.fail(fill("workspace.not_connected", &[("why", &assets::reason(&e))]), "", cx);
+        }
         cx.notify();
     }
 
     /// Close whatever lies over the page. A dialog about to open calls this first.
     fn close_dialogs(&mut self) {
         (self.viewer, self.video, self.create, self.send) = (None, None, None, None);
-        (self.choosing, self.deleting, self.sorting) = (None, None, None);
+        (self.choosing, self.deleting, self.sorting, self.spaces) = (None, None, None, None);
         // on the first page the settings are the page
         if self.root.is_some() {
             self.prefs = None;
@@ -516,7 +528,7 @@ impl Studio {
 
     fn dialog_open(&self) -> bool {
         let small = self.create.is_some() || self.send.is_some() || self.choosing.is_some() || self.deleting.is_some();
-        small || self.sorting.is_some() || self.viewer.is_some() || self.prefs.is_some()
+        small || self.sorting.is_some() || self.spaces.is_some() || self.viewer.is_some() || self.prefs.is_some()
     }
 
     /// Draw again and again while something moves. Not at the full rate of the screen: a render needs the processor.
@@ -1108,6 +1120,22 @@ impl Studio {
         cx.notify();
     }
 
+    /// A new workspace has nothing to show but the way to begin.
+    fn no_episodes(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(note(tr("create.first")).text_center())
+            .child(
+                button("first-episode", tr("create.heading"), Some("plus"), Look::Main)
+                    .click(cx.listener(|s, _, window, cx| s.start_create(window, cx))),
+            )
+    }
+
     /// Hand the clue to the agent. Its session has a place in the list at once; the folder follows.
     fn finish_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(clue) = self.create.as_ref().map(|c| c.clue.read(cx).value().trim().to_string()) else { return };
@@ -1498,6 +1526,7 @@ impl Render for Studio {
             Tab::Production => self.production_page(ep, cx),
         });
         let page = if self.in_library() { Some(self.library_page(window, cx)) } else { page };
+        let page = page.or_else(|| self.episodes.is_empty().then(|| self.no_episodes(cx).into_any_element()));
         let viewer = self.viewer.clone().zip(ep.as_ref()).map(|(p, ep)| fade(self.viewer(ep, &p, window.is_fullscreen(), cx), "viewer-in"));
         let first = self.root.is_none();
         let dialog = if let Some(c) = &self.create {
@@ -1508,6 +1537,8 @@ impl Render for Studio {
             self.delete_dialog(id, cx).map(|d| fade(d, "delete-in"))
         } else if let Some(s) = &self.sorting {
             Some(fade(self.category_dialog(s, cx), "sorting-in"))
+        } else if let Some(s) = &self.spaces {
+            Some(fade(self.spaces_dialog(s, cx), "spaces-in"))
         } else {
             self.prefs.as_ref().filter(|_| !first).map(|p| fade(self.settings_dialog(p, cx), "settings-fade"))
         };

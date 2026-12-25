@@ -99,6 +99,7 @@
   "copy": "Copy",
 
   "create.clue.hint": "One clue is enough, for example: follow warga",
+  "create.first": "There are no episodes here yet. One clue is enough to begin.",
   "create.go": "Create",
   "create.heading": "New episode",
   "create.tip": "{agent} chooses the folder, the title and the characters, writes the script and lists the screens to record. You review it after that.",
@@ -228,6 +229,7 @@
   "library.songs": "Music",
   "library.songs.tip": "Background songs, and whether they may be used.",
   "library.start": "Feedback and additions here change the content folder, for all later episodes. Files can be dropped too.",
+  "library.start.workspace": "Feedback here becomes a rule of this workspace, for all later episodes. The guides, characters and music come from the main content.",
   "library.take_back": "Take back",
   "library.tip": "What all episodes share: guides, characters and music (⌘0)",
   "library.title": "Library",
@@ -421,6 +423,7 @@
 
   "show_in_finder": "Show in Finder",
 
+  "sidebar.empty": "No episodes yet.",
   "sidebar.find": "Find episode",
   "sidebar.new": "New episode (⌘N)",
   "sidebar.nothing": "No match.",
@@ -562,5 +565,27 @@
 
   "video.cannot_play": "This video cannot be played.",
 
-  "welcome.title": "Choose the content folder to start"
+  "welcome.title": "Choose the content folder to start",
+  "workspace.about": "A workspace has episodes of its own. The engine, guides, characters and music come from the main content, which stays as it is.",
+  "workspace.default": "Default",
+  "workspace.exists": "{name} exists already. Choose another name.",
+  "workspace.failed": "The workspace was not made: {why}",
+  "workspace.forget": "Take it off this list. The folder stays.",
+  "workspace.gone": "{name} is not there, or is not a workspace any more.",
+  "workspace.hint": "Name, for example: Kelas Sambas",
+  "workspace.in": "Folder: {path}",
+  "workspace.inside": "A workspace cannot be inside the main content or another workspace. Choose another place.",
+  "workspace.main": "Main content",
+  "workspace.missing": "Not found: {path}",
+  "workspace.new": "New workspace",
+  "workspace.new.tip": "An empty folder that is connected to the main content.",
+  "workspace.no_name": "Write a name with letters or digits.",
+  "workspace.not_connected": "The workspace is not connected to the main content: {why}",
+  "workspace.not_one": "That is not a workspace. Choose the folder with workspace.json in it.",
+  "workspace.open": "Open existing...",
+  "workspace.open.tip": "A workspace folder that is on this computer already",
+  "workspace.opened": "{name} opened.",
+  "workspace.tip": "Whose episodes these are. Click to change or to make a workspace.",
+  "workspace.title": "Workspaces",
+  "workspace.where": "Place..."
 }

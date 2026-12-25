@@ -23,6 +23,7 @@ pub mod system;
 pub mod text;
 pub mod tools;
 pub mod update;
+pub mod workspace;
 
 use std::path::Path;
 use std::{fs, io};

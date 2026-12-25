@@ -953,3 +953,45 @@ fn episodes_are_sorted_under_a_category(cx: &mut TestAppContext) {
     click(cx, "category-Budaya Sambas");
     assert_eq!(listed(cx).len(), 3);
 }
+
+#[gpui::test]
+fn a_workspace_has_its_own_episodes(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let other = tempfile::tempdir().unwrap();
+    let parent = common::real(other.path());
+    let (studio, cx) = b.open(cx);
+    let main = b.root();
+    studio.update(cx, |s, _| s.settings.content = Some(main.clone()));
+    click(cx, "workspace");
+    studio.update(cx, |s, cx| {
+        s.spaces.as_mut().unwrap().parent = parent.clone();
+        cx.notify();
+    });
+    studio.update_in(cx, |s, window, cx| s.spaces.as_ref().unwrap().name.update(cx, |i, cx| i.set_value("Kelas Sambas", window, cx)));
+    cx.run_until_parked();
+    click(cx, "make-space");
+    let ws = parent.join("kelas_sambas");
+    studio.read_with(cx, |s, _| assert_eq!((s.root.as_ref(), s.episodes.len(), s.main_of()), (Some(&ws), 0, Some(main.clone()))));
+    assert_eq!(notice(cx, &studio), fill("workspace.opened", &[("name", "Kelas Sambas")]));
+    assert!(ws.join("engine/config.py").is_file());
+    fs::copy(main.join("stream"), ws.join("stream")).unwrap();
+
+    // the first episode there is number one, and it is made there
+    click(cx, "first-episode");
+    cx.simulate_input("sapaan pagi");
+    click(cx, "do-create");
+    assert_eq!(selected(cx, &studio), "01_");
+    wait(cx, &studio, |s| s.agents.get("01_").is_some_and(|l| !l.session.asks.is_empty()));
+    click(cx, "workspace");
+    click(cx, "space-0");
+    assert_eq!(notice(cx, &studio), tr("settings.busy"), "the agent still works");
+    cx.simulate_keystrokes("escape");
+    click(cx, "stop-agent");
+    wait(cx, &studio, |s| !s.agents["01_"].session.busy);
+
+    // and the main content is as it was
+    click(cx, "workspace");
+    click(cx, "space-0");
+    assert_eq!(studio.read_with(cx, |s, _| (s.root.clone(), s.episodes.len())), (Some(main), 3));
+    assert_eq!(studio.read_with(cx, |s, _| s.settings.workspaces.clone()), [ws]);
+}

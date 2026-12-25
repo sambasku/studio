@@ -16,6 +16,7 @@ Rules for every agent that works on this repository (Claude Code reads it throug
 - Horizontal logo + "Studio" in the sidebar, portrait logo where a portrait one fits.
 
 ## Three systems
+- A workspace borrows the engine, guides, characters and music of the main content folder through links (`src/workspace.rs`). Nothing Studio does in a workspace may write to the main folder; a script that needs its own folder must not resolve links.
 - What differs between the systems is in `src/system.rs` (folders, programs, processes), `pasteboard.rs`, `media.rs`, `ui/video.rs` and `ui/video_mac.rs`. Other files ask `system::MAC` or `system::WINDOWS` at most.
 - Start programs with `system::program`, find them with `system::find`, write shortcuts with `secondary-`, compare paths as `Path`, never as text with `/`.
 - Without a Windows or Linux computer, the "Build" workflow is the check. A push to `main` does not start it; a tag does, and so does "Run workflow" on the Actions page. Window pictures in the `look-*` artifacts appear only on a `vX.Y.Z` tag. Look at the test results after changing anything above.

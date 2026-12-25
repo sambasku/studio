@@ -67,6 +67,10 @@ pub struct Acp {
     root: PathBuf,
     /// the code of the mobile app, only to look at
     mobile: Option<PathBuf>,
+    /// the content folder a workspace borrows from
+    main: Option<PathBuf>,
+    /// everything it may look at without asking and not change
+    kept: Vec<PathBuf>,
     ep: String,
     mode: Mode,
     phase: Phase,
@@ -104,12 +108,14 @@ const AROUND: usize = 3;
 
 impl Acp {
     pub fn new(agent: &'static Agent, start: &Start) -> Self {
-        let Start { root, mobile, ep, mode, pick, resume } = *start;
+        let Start { root, main, mobile, ep, mode, pick, resume } = *start;
         Self {
             agent,
             codex: agent.is_codex().then(Codex::default),
             root: root.into(),
             mobile: mobile.map(PathBuf::from),
+            main: main.map(PathBuf::from),
+            kept: start.kept(),
             ep: ep.into(),
             mode,
             phase: Phase::Fresh,
@@ -300,7 +306,7 @@ impl Acp {
         }
         let Some(mut text) = self.queue.pop_front() else { return };
         if std::mem::take(&mut self.introduce) {
-            text = format!("{}\n\n{text}", scope(&self.ep, self.mobile.as_deref()));
+            text = format!("{}\n\n{text}", scope(&self.ep, self.mobile.as_deref(), self.main.as_deref()));
         }
         self.prompting = true;
         self.begun = Instant::now();
@@ -544,11 +550,11 @@ impl Acp {
             self.show_tool(&step, &name, &input, out);
         }
         let files = self.files(call, &input);
-        let in_mobile = |f: &PathBuf| self.mobile.as_ref().is_some_and(|m| under(m, f).is_some());
+        let kept = |f: &PathBuf| self.kept.iter().any(|k| under(k, f).is_some());
         let looks = matches!(kind.as_str(), "read" | "search");
-        let decided = if matches!(kind.as_str(), "edit" | "delete" | "move") && files.iter().any(in_mobile) {
+        let decided = if matches!(kind.as_str(), "edit" | "delete" | "move") && files.iter().any(kept) {
             Some(false)
-        } else if looks && !files.is_empty() && files.iter().all(in_mobile) {
+        } else if looks && !files.is_empty() && files.iter().all(kept) {
             Some(true)
         } else {
             match self.mode {

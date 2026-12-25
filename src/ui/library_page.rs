@@ -130,6 +130,7 @@ impl Studio {
 
     /// Nothing asked yet: what this place is for. A card begins the message, the person ends it.
     fn library_start(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let own = self.main_of().is_none();
         let card = |id: &'static str, glyph, title: &'static str, about: &'static str, begin: &'static str| {
             div()
                 .id(id)
@@ -164,7 +165,7 @@ impl Studio {
             .items_center()
             .justify_center()
             .gap(px(14.))
-            .child(note(tr("library.start")).text_center())
+            .child(note(tr(if own { "library.start" } else { "library.start.workspace" })).text_center())
             .child(
                 div()
                     .w_full()
@@ -172,8 +173,11 @@ impl Studio {
                     .flex()
                     .gap(px(10.))
                     .child(card("begin-guide", "book", tr("library.guide"), tr("library.guide.tip"), tr("library.guide.begin")))
-                    .child(card("begin-character", "user", tr("library.character"), tr("library.character.tip"), tr("library.character.begin")))
-                    .child(card("begin-song", "music", tr("library.song"), tr("library.song.tip"), tr("library.song.begin"))),
+                    // the characters and the music of a workspace are those of the main folder
+                    .when(own, |d| {
+                        d.child(card("begin-character", "user", tr("library.character"), tr("library.character.tip"), tr("library.character.begin")))
+                            .child(card("begin-song", "music", tr("library.song"), tr("library.song.tip"), tr("library.song.begin")))
+                    }),
             )
     }
 

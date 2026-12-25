@@ -270,7 +270,8 @@ impl Studio {
             self.agents.get_mut(&id).expect("added above").hear(line);
         }
         let agent = self.agents[&id].session.agent();
-        let mobile = studio::settings::mobile(self.settings.mobile.as_deref(), &root);
+        let main = self.main_of();
+        let mobile = studio::settings::mobile(self.settings.mobile.as_deref(), main.as_deref().unwrap_or(&root));
         let (program, mode) = (self.program_of(agent), self.settings.mode_of(agent));
         let live = self.agents.get_mut(&id).expect("added above");
         if live.run.is_none() {
@@ -278,7 +279,7 @@ impl Studio {
                 return self.tell(fill("agent.missing", &[("agent", agent.name)]), true, window, cx);
             };
             let (pick, resume) = (self.settings.pick_of(agent), live.session.id.clone());
-            let start = Start { root: &root, mobile: mobile.as_deref(), ep: &id, mode, pick: &pick, resume: resume.as_deref() };
+            let start = Start { root: &root, main: main.as_deref(), mobile: mobile.as_deref(), ep: &id, mode, pick: &pick, resume: resume.as_deref() };
             let cmd = agent.command(program, &start);
             let (run, mut events) = match job::talk(&cmd) {
                 Ok(r) => r,
@@ -547,11 +548,14 @@ impl Studio {
         });
         div()
             .px(px(20.))
-            .h(px(28.))
+            .min_h(px(28.))
             .flex()
             .flex_none()
+            // beside the library's own list there is not room for all of it on one line
+            .flex_wrap()
             .items_center()
-            .gap(px(8.))
+            .gap_x(px(8.))
+            .gap_y(px(4.))
             .child(match live {
                 Some(l) if busy => spinner(12., l.since).into_any_element(),
                 _ => icon("spark", 13., YELLOW).into_any_element(),
@@ -562,15 +566,22 @@ impl Studio {
             })
             .child(note(status.0).text_color(rgb(status.1)))
             .child(self.model_button("choose-model", agent, live.map(|l| l.session.model.as_str()), cx))
-            .child(div().flex_1())
-            .child(icon("target", 12., DIM))
-            .child(div().flex().gap(px(1.)).children(modes))
-            .when(live.is_some() && !draft, |d| {
-                d.child(
-                    icon_button("new-session", "plus", tr("agent.new_session"))
-                        .click_if(!busy, cx.listener(|s, _, window, cx| s.new_session(window, cx))),
-                )
-            })
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("target", 12., DIM))
+                    .child(div().flex().gap(px(1.)).children(modes))
+                    .when(live.is_some() && !draft, |d| {
+                        d.child(
+                            icon_button("new-session", "plus", tr("agent.new_session"))
+                                .click_if(!busy, cx.listener(|s, _, window, cx| s.new_session(window, cx))),
+                        )
+                    }),
+            )
     }
 
     /// Nothing asked yet: the three things it usually does.
