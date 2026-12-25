@@ -57,6 +57,7 @@ impl Studio {
                     .when(count == 0, |d| d.child(note(tr("sidebar.nothing")).px(px(8.))))
                     .child(scroll_mark(&self.episode_scroll)),
             )
+            .children(self.update_row(cx))
             .child(self.repo_bar(cx))
             .child(self.stage_bar(cx))
     }
