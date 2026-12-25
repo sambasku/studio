@@ -450,6 +450,21 @@ fn screens_and_videos_open_in_the_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_page_scrolls_inside_its_place(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (_studio, cx) = b.open(cx);
+    cx.simulate_keystrokes("secondary-,");
+    cx.simulate_resize(size(px(1080.), px(400.)));
+    cx.run_until_parked();
+    let before = at(cx, "send-report");
+    assert!(before.y > px(400.), "below the edge at first: {before:?}");
+    cx.simulate_event(ScrollWheelEvent { position: point(px(540.), px(200.)), delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))), ..Default::default() });
+    cx.run_until_parked();
+    let after = at(cx, "send-report");
+    assert!(after.y < px(400.), "the wheel brings the end into sight: {after:?}");
+}
+
+#[gpui::test]
 fn the_agent_is_followed_and_answered(cx: &mut TestAppContext) {
     use studio::agent::Item;
     let b = Bench::new();
@@ -686,19 +701,4 @@ fn the_mobile_app_is_found_beside_the_content_or_chosen(cx: &mut TestAppContext)
     fs::write(app.join("pubspec.yaml"), "").unwrap();
     studio.update_in(cx, |s, window, cx| s.use_mobile(app.clone(), window, cx));
     assert_eq!(Settings::load(b.root().join("settings.json")).mobile, Some(app));
-}
-
-#[gpui::test]
-fn a_long_page_scrolls_inside_its_place(cx: &mut TestAppContext) {
-    let b = Bench::new();
-    let (_studio, cx) = b.open(cx);
-    cx.simulate_keystrokes("secondary-,");
-    cx.simulate_resize(size(px(1080.), px(400.)));
-    cx.run_until_parked();
-    let before = at(cx, "send-report");
-    assert!(before.y > px(400.), "below the edge at first: {before:?}");
-    cx.simulate_event(ScrollWheelEvent { position: point(px(540.), px(200.)), delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))), ..Default::default() });
-    cx.run_until_parked();
-    let after = at(cx, "send-report");
-    assert!(after.y < px(400.), "the wheel brings the end into sight: {after:?}");
 }
