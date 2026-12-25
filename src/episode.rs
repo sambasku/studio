@@ -90,6 +90,8 @@ pub struct Episode {
     pub published: bool,
     /// out of sight in the list
     pub archived: bool,
+    /// what the person sorts it under
+    pub category: Option<String>,
     pub audio: Vec<Audio>,
     pub screens: Vec<Media>,
     pub needs: Vec<Need>,
@@ -160,6 +162,7 @@ impl Episode {
             stage: Stage::Script,
             published: false,
             archived: false,
+            category: None,
             audio: vec![],
             screens: vec![],
             needs: vec![],
@@ -209,6 +212,7 @@ pub fn load(dir: &Path) -> Option<Episode> {
         .filter(|v| v.ends_with(".mp3"));
     let meta: serde_json::Value = serde_json::from_str(&read("metadata.json")).unwrap_or_default();
     let (published, archived) = (meta["status"] == true, meta["archived"] == true);
+    let category = meta["category"].as_str().and_then(category_name);
 
     let audio = list_audio(&dir.join("input"));
     let screens: Vec<Media> =
@@ -246,7 +250,7 @@ pub fn load(dir: &Path) -> Option<Episode> {
     let about = value("fitur");
     let dir = dir.into();
     Some(Episode {
-        id, number, title, dir, stage, published, archived, audio, screens, needs, video, cover, music, about, cast, date, seconds,
+        id, number, title, dir, stage, published, archived, category, audio, screens, needs, video, cover, music, about, cast, date, seconds,
     })
 }
 
@@ -384,6 +388,24 @@ pub fn set_archived(dir: &Path, value: bool) -> std::io::Result<()> {
     set_meta(dir, |data| match value {
         true => drop(data.insert("archived".into(), true.into())),
         false => drop(data.remove("archived")),
+    })
+}
+
+/// Longer ones do not fit in the list.
+const CATEGORY: usize = 30;
+
+/// One line, without spaces around it; None when nothing is left.
+pub fn category_name(text: &str) -> Option<String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = line.chars().take(CATEGORY).collect();
+    Some(short.trim_end().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Sort an episode under a category, or under none.
+pub fn set_category(dir: &Path, name: Option<&str>) -> std::io::Result<()> {
+    set_meta(dir, |data| match name {
+        Some(name) => drop(data.insert("category".into(), name.into())),
+        None => drop(data.remove("category")),
     })
 }
 

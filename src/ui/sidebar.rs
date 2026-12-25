@@ -44,7 +44,8 @@ impl Studio {
                                     .click(cx.listener(|s, _, window, cx| s.start_create(window, cx))),
                             ),
                     )
-                    .child(Input::new(&self.search).prefix(icon("search", 12., DIM)).h(px(26.)).text_size(px(12.))),
+                    .child(Input::new(&self.search).prefix(icon("search", 12., DIM)).h(px(26.)).text_size(px(12.)))
+                    .children(self.category_bar(cx)),
             )
             .child(self.library_row(cx))
             .child(
@@ -109,7 +110,7 @@ impl Studio {
                 .child(icon("archive", 12., DIM))
                 .child(archived.to_string())
                 .click(cx.listener(|s, _, _, cx| {
-                    (s.archive, s.only) = (!s.archive, None);
+                    (s.archive, s.only, s.category) = (!s.archive, None, None);
                     s.episode_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }))

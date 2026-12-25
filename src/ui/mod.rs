@@ -1,6 +1,7 @@
 //! The window: what is selected, what is running, and the actions behind the pages.
 mod agent_page;
 mod assets_page;
+mod category;
 mod library_page;
 mod model_page;
 mod motion;
@@ -26,6 +27,7 @@ use gpui::*;
 use gpui_component::{Root, TitleBar};
 use gpui_component::input::{self, Input, InputEvent, InputState};
 use agent_page::{Live, Task};
+use category::Sorting;
 use script_page::{Doc, Opened};
 use library_page::Shelf;
 use model_page::Choosing;
@@ -147,6 +149,8 @@ pub struct Studio {
     portrait: Arc<Image>,
     /// show only the episodes of this stage
     only: Option<Stage>,
+    /// and of this category
+    category: Option<String>,
     /// the copy button that was just used
     copied: Option<&'static str>,
     episode_scroll: UniformListScrollHandle,
@@ -191,6 +195,7 @@ pub struct Studio {
     choosing: Option<Choosing>,
     /// the episode that goes to the Trash when the person says so
     deleting: Option<String>,
+    sorting: Option<Sorting>,
     /// how; a test must not fill the real Trash
     trash: fn(&Path) -> std::io::Result<()>,
     /// the list shows the archived ones
@@ -407,6 +412,7 @@ impl Studio {
             logo: logo_horizontal(),
             portrait: logo_portrait(),
             only: None,
+            category: None,
             copied: None,
             episode_scroll: UniformListScrollHandle::new(),
             search,
@@ -436,6 +442,7 @@ impl Studio {
             menus: HashMap::new(),
             choosing: None,
             deleting: None,
+            sorting: None,
             trash: assets::trash,
             archive: false,
             signing: None,
@@ -479,7 +486,7 @@ impl Studio {
         let first = seen.clone().next().or(self.episodes.first());
         let next = seen.find(|e| e.stage != Stage::Published).or(first);
         self.selected = next.map(|e| e.id.clone());
-        (self.only, self.rename, self.player, self.archive) = (None, None, None, false);
+        (self.only, self.category, self.rename, self.player, self.archive) = (None, None, None, None, false);
         (self.git, self.remote) = (None, String::new());
         self.close_dialogs();
         self.results.clear();
@@ -500,7 +507,7 @@ impl Studio {
     /// Close whatever lies over the page. A dialog about to open calls this first.
     fn close_dialogs(&mut self) {
         (self.viewer, self.video, self.create, self.send) = (None, None, None, None);
-        (self.choosing, self.deleting) = (None, None);
+        (self.choosing, self.deleting, self.sorting) = (None, None, None);
         // on the first page the settings are the page
         if self.root.is_some() {
             self.prefs = None;
@@ -509,7 +516,7 @@ impl Studio {
 
     fn dialog_open(&self) -> bool {
         let small = self.create.is_some() || self.send.is_some() || self.choosing.is_some() || self.deleting.is_some();
-        small || self.viewer.is_some() || self.prefs.is_some()
+        small || self.sorting.is_some() || self.viewer.is_some() || self.prefs.is_some()
     }
 
     /// Draw again and again while something moves. Not at the full rate of the screen: a render needs the processor.
@@ -658,7 +665,9 @@ impl Studio {
         let hit = |e: &&Episode| {
             e.title.to_lowercase().contains(&find) || e.id.to_lowercase().replace('_', " ").contains(&find.replace('_', " "))
         };
-        self.episodes.iter().filter(|e| e.archived == self.archive && self.only.is_none_or(|s| s == e.stage)).filter(hit).collect()
+        let sorted = |e: &&Episode| self.category.is_none() || self.category == e.category;
+        let shown = |e: &&Episode| e.archived == self.archive && self.only.is_none_or(|s| s == e.stage);
+        self.episodes.iter().filter(shown).filter(sorted).filter(hit).collect()
     }
 
     /// Returns false when unsaved edits keep the current episode open.
@@ -1111,7 +1120,7 @@ impl Studio {
         let draft = Episode::draft(root, &id, &clue);
         self.new_live(&id);
         self.episodes.insert(0, draft);
-        (self.only, self.archive) = (None, false);
+        (self.only, self.category, self.archive) = (None, None, false);
         self.search.update(cx, |i, cx| i.set_value("", window, cx));
         self.select(id, window, cx);
         self.episode_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -1391,7 +1400,7 @@ impl Studio {
                         },
                     ))
                     .child(div().flex_1())
-                    .when(!draft, |d| d.child(note(ep.id.clone())))
+                    .when(!draft, |d| d.child(self.category_button(ep, cx)).child(note(ep.id.clone())))
                     .when(!ep.published && !draft, |d| {
                         d.child(icon(stage_icon(ep.stage), 12., stage_color(ep.stage)).ml(px(12.)))
                             .child(note(stage).ml(px(3.)).text_color(rgb(stage_color(ep.stage))))
@@ -1497,6 +1506,8 @@ impl Render for Studio {
             Some(fade(self.send_dialog(s, cx), "send-in"))
         } else if let Some(id) = &self.deleting {
             self.delete_dialog(id, cx).map(|d| fade(d, "delete-in"))
+        } else if let Some(s) = &self.sorting {
+            Some(fade(self.category_dialog(s, cx), "sorting-in"))
         } else {
             self.prefs.as_ref().filter(|_| !first).map(|p| fade(self.settings_dialog(p, cx), "settings-fade"))
         };

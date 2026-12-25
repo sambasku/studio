@@ -926,3 +926,30 @@ fn a_new_version_shows_a_button_until_it_is_installed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("update-here").is_some() && cx.debug_bounds("check-update").is_none());
 }
+
+#[gpui::test]
+fn episodes_are_sorted_under_a_category(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let listed = |cx: &mut VisualTestContext| studio.update(cx, |s, cx| s.visible(cx).iter().map(|e| e.id.clone()).collect::<Vec<_>>());
+    let saved = |id: &str| episode::load(&b.ep(id)).unwrap().category;
+    click(cx, "category");
+    cx.simulate_input("  Budaya   Sambas ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(saved("27_acara").as_deref(), Some("Budaya Sambas"));
+    // the same word in other letters is the same category
+    click(cx, "26_kata");
+    click(cx, "category");
+    cx.simulate_input("budaya sambas");
+    click(cx, "save-category");
+    assert_eq!(saved("26_kata").as_deref(), Some("Budaya Sambas"));
+
+    click(cx, "category-Budaya Sambas");
+    assert_eq!(listed(cx), ["27_acara", "26_kata"]);
+    click(cx, "category");
+    click(cx, "no-category");
+    assert_eq!(listed(cx), ["27_acara"]);
+    assert_eq!(fs::read_to_string(b.ep("26_kata").join("metadata.json")).unwrap(), "{\"status\": false}\n");
+    click(cx, "category-Budaya Sambas");
+    assert_eq!(listed(cx).len(), 3);
+}

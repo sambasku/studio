@@ -83,6 +83,12 @@
   "blocked.voice": "prepare the voice first",
 
   "cancel": "Cancel",
+  "category.about": "It is kept with the episode, so everyone who uses this folder sees it.",
+  "category.hint": "For example: Feature, Culture, Community",
+  "category.none": "Category",
+  "category.remove": "No category",
+  "category.tip": "What this episode is sorted under",
+  "category.title": "Category",
 
   "cast.partner": "Partner",
   "cast.presenter": "Presenter",
