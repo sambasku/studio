@@ -489,7 +489,7 @@ fn the_agent_is_followed_and_answered(cx: &mut TestAppContext) {
 fn without_content_the_app_asks_for_the_folder(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open_first(None, cx);
-    assert!(cx.debug_bounds("choose-content").is_some() && cx.debug_bounds("clone").is_some());
+    assert!(cx.debug_bounds("choose-content").is_some() && cx.debug_bounds("copy-clone").is_some());
     cx.simulate_keystrokes("escape");
     assert!(studio.read_with(cx, |s, _| s.prefs.is_some()), "there is nothing behind it to go back to");
     let wrong = b.root().join("videos");
@@ -671,4 +671,19 @@ fn another_agent_is_followed_and_keeps_its_session(cx: &mut TestAppContext) {
     });
     click(cx, "26_kata");
     assert_eq!(studio.read_with(cx, |s, _| s.agent_here().id), "claude");
+}
+
+#[gpui::test]
+fn the_mobile_app_is_found_beside_the_content_or_chosen(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    cx.simulate_keystrokes("secondary-,");
+    assert!(cx.debug_bounds("choose-mobile").is_some());
+    studio.update_in(cx, |s, window, cx| s.use_mobile(b.root().join("videos"), window, cx));
+    assert_eq!(notice(cx, &studio), tr("settings.not_mobile"));
+    let app = b.root().join("aplikasi");
+    fs::create_dir_all(app.join("lib")).unwrap();
+    fs::write(app.join("pubspec.yaml"), "").unwrap();
+    studio.update_in(cx, |s, window, cx| s.use_mobile(app.clone(), window, cx));
+    assert_eq!(Settings::load(b.root().join("settings.json")).mobile, Some(app));
 }

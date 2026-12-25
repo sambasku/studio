@@ -59,6 +59,8 @@ struct Waiting {
 pub struct Acp {
     agent: &'static Agent,
     root: PathBuf,
+    /// the code of the mobile app, only to look at
+    mobile: Option<PathBuf>,
     ep: String,
     mode: Mode,
     phase: Phase,
@@ -89,10 +91,11 @@ pub struct Acp {
 const AROUND: usize = 3;
 
 impl Acp {
-    pub fn new(agent: &'static Agent, root: &Path, ep: &str, mode: Mode, resume: Option<&str>) -> Self {
+    pub fn new(agent: &'static Agent, root: &Path, mobile: Option<&Path>, ep: &str, mode: Mode, resume: Option<&str>) -> Self {
         Self {
             agent,
             root: root.into(),
+            mobile: mobile.map(PathBuf::from),
             ep: ep.into(),
             mode,
             phase: Phase::Fresh,
@@ -192,7 +195,7 @@ impl Acp {
         }
         let Some(mut text) = self.queue.pop_front() else { return };
         if std::mem::take(&mut self.introduce) {
-            text = format!("{}\n\n{text}", scope(&self.ep));
+            text = format!("{}\n\n{text}", scope(&self.ep, self.mobile.as_deref()));
         }
         self.prompting = true;
         self.begun = Instant::now();
@@ -423,13 +426,22 @@ impl Acp {
             let (step, name) = (step.clone(), k.name.clone());
             self.show_tool(&step, &name, &input, out);
         }
-        let free = match self.mode {
-            Mode::Auto => true,
-            Mode::Edits => kind == "edit" && self.inside(call, &input),
-            Mode::Ask => false,
+        let files = self.files(call, &input);
+        let in_mobile = |f: &PathBuf| self.mobile.as_ref().is_some_and(|m| under(m, f).is_some());
+        let looks = matches!(kind.as_str(), "read" | "search");
+        let decided = if matches!(kind.as_str(), "edit" | "delete" | "move") && files.iter().any(in_mobile) {
+            Some(false)
+        } else if looks && !files.is_empty() && files.iter().all(in_mobile) {
+            Some(true)
+        } else {
+            match self.mode {
+                Mode::Auto => Some(true),
+                Mode::Edits if kind == "edit" && self.inside(&files) => Some(true),
+                _ => None,
+            }
         };
-        if free {
-            out.agent.push(answer(id, &p["options"], true));
+        if let Some(yes) = decided {
+            out.agent.push(answer(id, &p["options"], yes));
             return;
         }
         let key = id.to_string();
@@ -438,19 +450,38 @@ impl Acp {
         self.asks.push(Waiting { key, id: id.clone(), options: p["options"].clone() });
     }
 
-    /// Every file it names is in the content folder, and none is a hidden one: those hold settings and Git's own files.
-    fn inside(&self, call: &Value, input: &Value) -> bool {
+    /// Every file it names, as a whole path.
+    fn files(&self, call: &Value, input: &Value) -> Vec<PathBuf> {
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
         let named = list(&call["locations"]).into_iter().chain(list(&call["content"])).map(|v| v["path"].clone());
-        let files: Vec<PathBuf> = named.chain([input["file_path"].clone()]).filter_map(|p| p.as_str().map(PathBuf::from)).collect();
-        let real = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
-        !files.is_empty()
-            && files.iter().all(|f| {
-                let whole = self.root.join(f);
-                let Ok(rest) = whole.strip_prefix(&self.root).or_else(|_| whole.strip_prefix(&real)) else { return false };
-                rest.components().all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().starts_with('.')))
-            })
+        let all = named.chain([input["file_path"].clone(), input["path"].clone()]);
+        all.filter_map(|p| p.as_str().map(|p| plain(&self.root.join(p)))).collect()
     }
+
+    /// All of them are in the content folder, and none is a hidden one: those hold settings and Git's own files.
+    fn inside(&self, files: &[PathBuf]) -> bool {
+        let shown = |c: Component| !c.as_os_str().to_string_lossy().starts_with('.');
+        !files.is_empty() && files.iter().all(|f| under(&self.root, f).is_some_and(|rest| rest.components().all(shown)))
+    }
+}
+
+/// Without the ".." in it.
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => drop(out.pop()),
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The rest of the path when it is in this folder, which some name by where a link leads.
+fn under(folder: &Path, file: &Path) -> Option<PathBuf> {
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    file.strip_prefix(folder).or_else(|_| file.strip_prefix(&real)).ok().map(PathBuf::from)
 }
 
 fn show_result(id: &str, text: &str, failed: bool, out: &mut Out) {

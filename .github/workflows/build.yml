@@ -1,9 +1,9 @@
-# Tests and builds the app on the three systems. The builds are under "Artifacts" of a run. A tag such as v0.2.0, the
-# version in Cargo.toml, also puts them on the Releases page.
+# Push and pull request run tests on the three systems. A tag such as v0.2.0, the version in Cargo.toml, also
+# builds the app; the builds are under "Artifacts" of that run and on the Releases page.
 name: Build
 on:
   push:
-    branches: [main, multiplatform]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -37,6 +37,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   package:
+    if: startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:

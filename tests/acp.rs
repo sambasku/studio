@@ -17,7 +17,7 @@ struct Talk {
 
 impl Talk {
     fn new(agent: &str, mode: Mode, resume: Option<&str>) -> Self {
-        let acp = Acp::new(by_id(agent), Path::new("/content"), "27_acara", mode, resume);
+        let acp = Acp::new(by_id(agent), Path::new("/content"), Some(Path::new("/mobile")), "27_acara", mode, resume);
         Self { acp, session: Session::default(), sent: vec![], log: vec![] }
     }
 
@@ -148,6 +148,24 @@ fn the_mode_decides_which_questions_are_asked() {
 }
 
 #[test]
+fn the_mobile_app_is_only_looked_at() {
+    for (mode, kind, path, answer) in [
+        (Mode::Ask, "read", "/mobile/lib/a.dart", "once"),
+        (Mode::Ask, "read", "../mobile/lib/a.dart", "once"),
+        (Mode::Auto, "edit", "/mobile/lib/a.dart", "no"),
+        (Mode::Auto, "delete", "../mobile/lib/a.dart", "no"),
+    ] {
+        let mut t = Talk::ready("qwen", mode);
+        assert!(t.sent[2]["params"]["prompt"][0]["text"].as_str().unwrap().contains("is in /mobile,"));
+        t.ask(kind, path);
+        assert_eq!(t.sent.last().unwrap()["result"]["outcome"]["optionId"], answer, "{mode:?} {kind} {path}");
+    }
+    let mut t = Talk::ready("qwen", Mode::Ask);
+    t.ask("read", "/mobile-lain/a.dart");
+    assert_eq!(t.session.asks.len(), 1);
+}
+
+#[test]
 fn it_is_made_to_ask_whatever_its_own_settings_say() {
     let mut t = Talk::new("qwen", Mode::Ask, None);
     t.say("Halo");
@@ -156,7 +174,7 @@ fn it_is_made_to_ask_whatever_its_own_settings_say() {
     let options = json!([{"id": "edit_approval_policy", "currentValue": "session"}]);
     t.ok(2, json!({"sessionId": "s", "modes": modes, "configOptions": options}));
     assert_eq!(t.methods()[2..], ["session/set_mode", "session/set_config_option", "session/prompt"]);
-    let cmd = by_id("opencode").command("opencode".into(), Path::new("/content"), "x", Mode::Auto, None);
+    let cmd = by_id("opencode").command("opencode".into(), Path::new("/content"), None, "x", Mode::Auto, None);
     assert!(cmd.args == ["acp"] && cmd.env[0].1.contains(r#""bash":"ask""#));
 }
 

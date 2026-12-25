@@ -192,20 +192,21 @@ impl Studio {
             self.agents.get_mut(&id).expect("added above").hear(line);
         }
         let agent = self.agents[&id].session.agent();
+        let mobile = studio::settings::mobile(self.settings.mobile.as_deref(), &root);
         let (program, mode) = (self.program_of(agent), self.settings.mode_of(agent));
         let live = self.agents.get_mut(&id).expect("added above");
         if live.run.is_none() {
             let Some(program) = program else {
                 return self.tell(fill("agent.missing", &[("agent", agent.name)]), true, window, cx);
             };
-            let cmd = agent.command(program, &root, &id, mode, live.session.id.as_deref());
+            let cmd = agent.command(program, &root, mobile.as_deref(), &id, mode, live.session.id.as_deref());
             let (run, mut events) = match job::talk(&cmd) {
                 Ok(r) => r,
                 Err(e) => return self.fail(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), "", cx),
             };
             log::info!("{} opened for {id}", agent.name);
             live.run = Some(run);
-            live.bridge = agent.bridge(&root, &id, mode, live.session.id.as_deref());
+            live.bridge = agent.bridge(&root, mobile.as_deref(), &id, mode, live.session.id.as_deref());
             self.turns += 1;
             live.turn = self.turns;
             let turn = live.turn;

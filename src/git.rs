@@ -1,10 +1,9 @@
 //! Pull and push of the content repository. Other agents may be working in the same folder, so nothing here
 //! commits a file that was not chosen, moves unsaved work out of the way without need, or forces a push.
-use crate::job::Cmd;
 use crate::text::{fill, tr};
 use std::collections::HashSet;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, io};
 
@@ -281,17 +280,4 @@ pub fn set_remote(root: &Path, url: &str) -> Result<(), String> {
         let _ = run(root, &["branch", "--quiet", &format!("--set-upstream-to=origin/{}", s.branch)]);
     }
     Ok(())
-}
-
-/// The command that downloads the repository into a new folder inside `parent`, and that folder.
-pub fn clone(url: &str, parent: &Path) -> Result<(Cmd, PathBuf), String> {
-    check_address(url)?;
-    let name = short_name(url).rsplit('/').next().unwrap_or_default().to_string();
-    let to = parent.join(&name);
-    if name.is_empty() || to.exists() {
-        return Err(fill("git.folder_taken", &[("folder", &to.to_string_lossy())]));
-    }
-    // the engine compares and rewrites lines, so they end the same on every system
-    let args = ["clone", "--config", "core.autocrlf=false", "--progress", "--", url, &name].map(String::from).to_vec();
-    Ok((Cmd { program: "git".into(), args, cwd: parent.into(), env: vec![] }, to))
 }
