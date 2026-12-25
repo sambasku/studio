@@ -293,5 +293,5 @@ pub fn clone(url: &str, parent: &Path) -> Result<(Cmd, PathBuf), String> {
     }
     // the engine compares and rewrites lines, so they end the same on every system
     let args = ["clone", "--config", "core.autocrlf=false", "--progress", "--", url, &name].map(String::from).to_vec();
-    Ok((Cmd { program: "git".into(), args, cwd: parent.into() }, to))
+    Ok((Cmd { program: "git".into(), args, cwd: parent.into(), env: vec![] }, to))
 }

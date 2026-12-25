@@ -85,7 +85,10 @@ impl Studio {
             ("window", format!("{:.0} x {:.0}, scale {}", size.width / px(1.), size.height / px(1.), window.scale_factor())),
             ("graphics", gpu.unwrap_or_else(|| "not known".into())),
             ("content", self.root.as_ref().map_or("none".into(), |r| format!("{}, {} episodes", r.display(), self.episodes.len()))),
-            ("agent", format!("{}, {}", self.settings.agent.id, self.settings.mode.id())),
+            ("agent", {
+                let a = self.agent_here();
+                format!("{}, {}", a.id, self.settings.mode_of(a).id())
+            }),
         ];
         let tools = self.tools.iter().map(|t| format!("{} {}{}", t.name, if t.ok { "" } else { "(!) " }, t.detail));
         facts.push(("tools", tools.collect::<Vec<_>>().join("; ")));

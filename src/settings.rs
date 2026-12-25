@@ -1,6 +1,7 @@
 //! What the app remembers between runs: where the content is and how the agent may work.
 use crate::agent::{self, Agent, Mode};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -9,7 +10,8 @@ pub struct Settings {
     /// the content repository on this computer
     pub content: Option<PathBuf>,
     pub agent: &'static Agent,
-    pub mode: Mode,
+    /// what each agent may do without asking
+    modes: BTreeMap<String, Mode>,
     /// a sound when long work is done
     pub sounds: bool,
 }
@@ -23,13 +25,35 @@ impl Settings {
     /// A missing or broken file gives the defaults, so the app always opens.
     pub fn load(file: PathBuf) -> Self {
         let read: Value = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mode = |v: &Value| Mode::from_id(v.as_str().unwrap_or_default());
+        let mut modes: BTreeMap<String, Mode> =
+            read["modes"].as_object().into_iter().flatten().map(|(id, v)| (id.clone(), mode(v))).collect();
+        // before there were others, the one mode was Claude's
+        modes.entry(agent::AGENTS[0].id.into()).or_insert_with(|| mode(&read["mode"]));
         Self {
             file,
             content: read["content"].as_str().map(PathBuf::from),
             agent: agent::by_id(read["agent"].as_str().unwrap_or_default()),
-            mode: Mode::from_id(read["mode"].as_str().unwrap_or_default()),
+            modes,
             sounds: read["sounds"].as_bool().unwrap_or(true),
         }
+    }
+
+    pub fn mode_of(&self, agent: &Agent) -> Mode {
+        self.modes.get(agent.id).copied().unwrap_or(Mode::Ask)
+    }
+
+    /// The mode of the chosen agent.
+    pub fn mode(&self) -> Mode {
+        self.mode_of(self.agent)
+    }
+
+    pub fn set_mode_of(&mut self, agent: &Agent, mode: Mode) {
+        self.modes.insert(agent.id.into(), mode);
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.set_mode_of(self.agent, mode);
     }
 
     /// The folder of this file, for whatever else the app keeps.
@@ -38,7 +62,8 @@ impl Settings {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let body = json!({ "content": self.content, "agent": self.agent.id, "mode": self.mode.id(), "sounds": self.sounds });
+        let modes: BTreeMap<&String, &str> = self.modes.iter().map(|(id, m)| (id, m.id())).collect();
+        let body = json!({ "content": self.content, "agent": self.agent.id, "modes": modes, "sounds": self.sounds });
         fs::create_dir_all(self.home())?;
         crate::write_atomic(&self.file, (serde_json::to_string_pretty(&body)? + "\n").as_bytes())
     }

@@ -39,9 +39,27 @@ fn python(args: &[String]) {
     }
 }
 
+/// An agent with the Agent Client Protocol: every message brings the recording up to its next answer or question.
+fn acp(stream: &str) {
+    let mut lines = stream.lines();
+    for line in std::io::stdin().lock().lines() {
+        let mut heard = fs::OpenOptions::new().create(true).append(true).open("heard").unwrap();
+        writeln!(heard, "{}", line.unwrap()).unwrap();
+        for out in lines.by_ref() {
+            println!("{out}");
+            if out.contains(r#""id": "#) {
+                break;
+            }
+        }
+    }
+}
+
 /// The agent: plays back a recorded session, and writes down what it is told.
 fn agent() {
     let stream = fs::read_to_string("stream").unwrap();
+    if stream.contains("jsonrpc") {
+        return acp(&stream);
+    }
     let ask = 1 + stream.lines().position(|l| l.contains("\"ask-1\"")).unwrap();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();

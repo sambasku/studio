@@ -234,7 +234,7 @@ fn a_job_reports_its_lines_and_stops_with_its_children() {
     use futures::{StreamExt, executor::block_on};
     let t = tempfile::tempdir().unwrap();
     let program = common::stand_in(&t.path().join("other"));
-    let to = |what: &str| job::Cmd { program: program.clone(), args: vec![what.into()], cwd: t.path().into() };
+    let to = |what: &str| job::Cmd { program: program.clone(), args: vec![what.into()], cwd: t.path().into(), env: vec![] };
     let (run, rx) = job::start(&to("talk")).unwrap();
     let mut lines = vec![];
     let mut ok = None;
@@ -340,12 +340,13 @@ fn settings_survive_a_restart_and_a_broken_file() {
     let t = tempfile::tempdir().unwrap();
     let file = t.path().join("baru/settings.json");
     let mut s = Settings::load(file.clone());
-    assert_eq!((s.content.clone(), s.agent.id, s.mode), (None, "claude", Mode::Ask));
+    assert_eq!((s.content.clone(), s.agent.id, s.mode()), (None, "claude", Mode::Ask));
     s.content = Some(t.path().join("isi"));
-    s.mode = Mode::Edits;
+    s.set_mode(Mode::Edits);
     s.save().unwrap();
     let mut s = Settings::load(file.clone());
-    assert_eq!(s.mode, Mode::Edits);
+    assert_eq!(s.mode(), Mode::Edits);
+    assert_eq!(s.mode_of(studio::agent::by_id("opencode")), Mode::Ask, "each agent is trusted on its own");
     assert_eq!(s.root(), None, "a folder without the engine is not opened");
     fs::create_dir_all(t.path().join("isi/engine")).unwrap();
     fs::create_dir_all(t.path().join("isi/videos")).unwrap();
@@ -353,7 +354,7 @@ fn settings_survive_a_restart_and_a_broken_file() {
     assert_eq!(s.root(), Some(t.path().join("isi")));
     fs::write(&file, "{rusak").unwrap();
     s = Settings::load(file);
-    assert_eq!((s.content, s.mode), (None, Mode::Ask));
+    assert_eq!((s.content.clone(), s.mode()), (None, Mode::Ask));
 }
 
 /// A sound can be opened, moved in and paused without a speaker being used.

@@ -1,6 +1,6 @@
 # SambasKu Studio
 
-Aplikasi untuk mengurus episode SambasKu dari satu clue sampai video jadi: episode baru, naskah, suara dan layar, produksi, lalu push. Platform utamanya macOS, dan berjalan juga di Windows dan Linux. Agent-nya Claude, dan semua yang ia kerjakan terlihat di dalam aplikasi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs).
+Aplikasi untuk mengurus episode SambasKu dari satu clue sampai video jadi: episode baru, naskah, suara dan layar, produksi, lalu push. Platform utamanya macOS, dan berjalan juga di Windows dan Linux. Agent bawaannya Claude dan bisa diganti, dan semua yang ia kerjakan terlihat di dalam aplikasi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs).
 
 Kontennya ada di repo terpisah, [sambasku/content](https://github.com/sambasku/content). Studio tidak punya basis data: yang dibaca dan ditulis adalah file di folder konten itu, jadi perubahan dari agent atau Finder langsung terlihat.
 
@@ -21,7 +21,7 @@ Aplikasinya belum ditandatangani lewat Apple atau Microsoft, jadi sistem bertany
 - **macOS:** buka aplikasinya, tutup peringatannya, lalu System Settings > Privacy & Security > Open Anyway.
 - **Windows:** More info > Run anyway.
 
-Untuk memproduksi video, komputernya juga butuh Git, ffmpeg, Python, dan Claude Code. Halaman Settings menunjukkan mana yang belum ada. Di Windows dan Linux, ffmpeg juga dipakai untuk memutar suara dan video.
+Untuk memproduksi video, komputernya juga butuh Git, ffmpeg, Python, dan satu agent (bawaannya Claude Code). Halaman Settings menunjukkan mana yang belum ada. Di Windows dan Linux, ffmpeg juga dipakai untuk memutar suara dan video.
 
 Saat dibuka pertama kali, pilih folder konten yang sudah ada, atau clone dari GitHub lewat tombol yang sama.
 
@@ -43,7 +43,7 @@ Folder kontennya tetap satu kalau alamatnya sama. Untuk mencoba hal yang berisik
 
 - **Content folder:** folder repo konten di komputer ini. Bisa diganti kapan saja.
 - **Repository:** alamat repo tujuan pull dan push.
-- **Agent:** Claude. Agent lain ditambah di `src/agent.rs`.
+- **Agent:** Claude, OpenCode, Cursor, Hermes, atau Qwen, asal program baris perintahnya terpasang dan sudah login. Pilihan ini untuk sesi baru; sesi yang sudah berjalan tetap dengan agent-nya. Mode izin diingat per agent.
 - **Permission:** `Ask` bertanya sebelum mengubah file atau menjalankan perintah, `Edits` hanya bertanya untuk perintah, `Auto` bekerja sendiri dan langkah berisiko tetap dicek dulu.
 - **Sounds:** suara pendek saat video selesai dirender, narasi selesai, revisi naskah selesai, atau ada yang gagal. Bisa dimatikan.
 - **Problem report:** lihat bagian [Kalau ada masalah](#kalau-ada-masalah).
@@ -104,7 +104,7 @@ Tombol kuning selalu langkah berikutnya, memakai skrip `engine/` yang sama denga
 
 ![Agent](docs/agent.jpg)
 
-Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau Claude butuh izin, pertanyaannya muncul di bawah. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto).
+Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau Claude butuh izin, pertanyaannya muncul di bawah. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto). Agent selain Claude bisa menjalankan perintah yang ia anggap aman tanpa bertanya, dan mode Auto-nya tidak memeriksa langkah berisiko.
 
 ![Izin](docs/permission.jpg)
 
@@ -206,7 +206,8 @@ git tag v0.2.0 && git push origin v0.2.0
 | Kode | Isi |
 |---|---|
 | `src/episode.rs`, `needs.rs`, `assets.rs` | episode, daftar kebutuhan, memasukkan file |
-| `src/agent.rs`, `sessions.rs` | bicara dengan Claude, sesi yang disimpan |
+| `src/agent.rs`, `sessions.rs` | daftar agent, bicara dengan Claude, sesi yang disimpan |
+| `src/acp.rs` | agent lain lewat [Agent Client Protocol](https://agentclientprotocol.com) |
 | `src/library.rs` | panduan, karakter, dan musik untuk semua episode |
 | `src/history.rs`, `git.rs` | riwayat perbaikan, pull dan push |
 | `src/pipeline.rs`, `job.rs`, `tools.rs` | langkah produksi, prosesnya, dan alat yang dibutuhkan |

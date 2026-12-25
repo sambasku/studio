@@ -3,7 +3,8 @@ use super::theme::*;
 use super::widgets::*;
 use super::*;
 use gpui_component::text::TextView;
-use studio::agent::{Ask, Item, Mark, Mode, Session, Sort, Tool, Work};
+use studio::acp::{Acp, Out};
+use studio::agent::{Agent, Ask, Item, Mark, Mode, Session, Sort, Tool, Work};
 use studio::chime::Shape;
 use studio::library;
 use studio::media::clock;
@@ -14,6 +15,8 @@ use studio::text::{fill, tr};
 pub struct Live {
     pub session: Session,
     pub run: Option<job::Running>,
+    /// for an agent that speaks another language than the session
+    bridge: Option<Acp>,
     pub log: Log,
     list: ListState,
     /// opened tools
@@ -31,7 +34,7 @@ pub struct Live {
 impl Live {
     fn new(session: Session, log: Log) -> Self {
         let list = ListState::new(session.items.len(), ListAlignment::Bottom, px(400.));
-        Self { session, run: None, log, list, open: HashSet::new(), picked: vec![], since: Instant::now(), turn: 0, before: Shape::default(), ended: None }
+        Self { session, run: None, bridge: None, log, list, open: HashSet::new(), picked: vec![], since: Instant::now(), turn: 0, before: Shape::default(), ended: None }
     }
 
     /// What the episode was made from: the first thing that was said.
@@ -55,12 +58,38 @@ impl Live {
         }
     }
 
+    /// A line of the session, for the agent.
     fn send(&mut self, line: String) {
+        let out = match &mut self.bridge {
+            Some(b) => b.tell(&line),
+            None => Out { agent: vec![line], session: vec![] },
+        };
+        self.pass(out);
+    }
+
+    /// A line from the agent. Returns false when nothing that is shown has changed.
+    fn hear(&mut self, line: String) -> bool {
+        let out = match &mut self.bridge {
+            Some(b) => b.read(&line),
+            None => Out { agent: vec![], session: vec![line] },
+        };
+        self.pass(out)
+    }
+
+    fn pass(&mut self, out: Out) -> bool {
+        let mut changed = false;
+        for line in out.session {
+            self.log.add(&line);
+            changed |= self.session.read(&line);
+        }
         if let Some(run) = &mut self.run {
-            // a closed program reports its own end
-            let _ = run.say(&line);
+            for line in out.agent {
+                // a closed program reports its own end
+                let _ = run.say(&line);
+            }
         }
         self.count();
+        changed
     }
 }
 
@@ -73,6 +102,43 @@ pub enum Task {
 }
 
 impl Studio {
+    /// The agent of the open session, or the chosen one as long as nothing was asked.
+    pub(super) fn agent_here(&self) -> &'static Agent {
+        let live = self.selected.as_ref().and_then(|id| self.agents.get(id));
+        live.filter(|l| !l.session.items.is_empty()).map_or(self.settings.agent, |l| l.session.agent())
+    }
+
+    fn program_of(&self, agent: &Agent) -> Option<PathBuf> {
+        if agent.id == self.settings.agent.id { self.agent_program.clone() } else { agent.find() }
+    }
+
+    /// The agent for every new session; a session that has begun keeps its own.
+    pub(super) fn choose_agent(&mut self, agent: &'static Agent, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.agent = agent;
+        self.agent_program = agent.find();
+        self.check_tools(cx);
+        self.hint(window, cx);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// What the empty message field says.
+    pub(super) fn hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = if self.in_library() { tr("library.message").into() } else { fill("agent.message", &[("agent", self.agent_here().name)]) };
+        self.composer.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+    }
+
+    /// The agents on this computer, to choose one for a new session. Nothing when there is no choice.
+    pub(super) fn agent_pills(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let now = self.settings.agent.id;
+        let all: Vec<&'static Agent> = studio::agent::AGENTS.iter().filter(|a| a.id == now || self.installed.contains(a.id)).collect();
+        if all.len() < 2 {
+            return vec![];
+        }
+        let one = |a: &'static Agent| pill(a.id, "", a.name, a.id == now).click(cx.listener(move |s, _, window, cx| s.choose_agent(a, window, cx)));
+        all.into_iter().map(one).collect()
+    }
+
     pub(super) fn agent_busy(&self) -> bool {
         self.agents.values().any(|l| l.session.busy)
     }
@@ -117,22 +183,29 @@ impl Studio {
         if id != library::ID {
             self.tab = Tab::Agent;
         }
-        let agent = self.settings.agent;
         if !self.agents.contains_key(&id) {
             self.new_live(&id);
         }
+        if self.agents[&id].session.items.is_empty() {
+            // from here on it stays with this agent
+            let line = studio::agent::made_by(self.settings.agent);
+            self.agents.get_mut(&id).expect("added above").hear(line);
+        }
+        let agent = self.agents[&id].session.agent();
+        let (program, mode) = (self.program_of(agent), self.settings.mode_of(agent));
         let live = self.agents.get_mut(&id).expect("added above");
         if live.run.is_none() {
-            let Some(program) = self.agent_program.clone() else {
+            let Some(program) = program else {
                 return self.tell(fill("agent.missing", &[("agent", agent.name)]), true, window, cx);
             };
-            let cmd = agent.command(program, &root, &id, self.settings.mode, live.session.id.as_deref());
+            let cmd = agent.command(program, &root, &id, mode, live.session.id.as_deref());
             let (run, mut events) = match job::talk(&cmd) {
                 Ok(r) => r,
                 Err(e) => return self.fail(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), "", cx),
             };
             log::info!("{} opened for {id}", agent.name);
             live.run = Some(run);
+            live.bridge = agent.bridge(&root, &id, mode, live.session.id.as_deref());
             self.turns += 1;
             live.turn = self.turns;
             let turn = live.turn;
@@ -144,13 +217,10 @@ impl Studio {
                         let ep = ep.clone();
                         let worked = live.session.busy;
                         let changed = match event {
-                            job::Event::Line(line) => {
-                                live.log.add(&line);
-                                live.session.read(&line)
-                            }
+                            job::Event::Line(line) => live.hear(line),
                             job::Event::End(_) => {
                                 live.session.closed();
-                                live.run = None;
+                                (live.run, live.bridge) = (None, None);
                                 true
                             }
                         };
@@ -260,15 +330,16 @@ impl Studio {
 
     /// Never ask again: everything that waits goes through, and from now on it works on its own.
     fn allow_always(&mut self, cx: &mut Context<Self>) {
-        self.set_mode(Mode::Auto, cx);
-        for live in self.agents.values_mut() {
+        let agent = self.agent_here();
+        self.set_mode_of(agent, Mode::Auto, cx);
+        for live in self.agents.values_mut().filter(|l| l.session.agent().id == agent.id) {
             live.session.allow_all().into_iter().for_each(|l| live.send(l));
         }
     }
 
-    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.settings.mode = mode;
-        for live in self.agents.values_mut().filter(|l| l.run.is_some()) {
+    pub(super) fn set_mode_of(&mut self, agent: &'static Agent, mode: Mode, cx: &mut Context<Self>) {
+        self.settings.set_mode_of(agent, mode);
+        for live in self.agents.values_mut().filter(|l| l.run.is_some() && l.session.agent().id == agent.id) {
             live.send(Session::set_mode(mode));
         }
         self.save_settings(cx);
@@ -276,10 +347,11 @@ impl Studio {
     }
 
     /// Close the program and forget the conversation; the files it made stay.
-    fn new_session(&mut self, cx: &mut Context<Self>) {
+    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.clone() {
             self.new_live(&id);
         }
+        self.hint(window, cx);
         cx.notify();
     }
 
@@ -321,15 +393,20 @@ impl Studio {
         let busy = live.is_some_and(|l| l.session.busy);
         let status = match live {
             Some(l) if !l.session.asks.is_empty() => (tr("agent.waiting").to_string(), ORANGE),
-            Some(l) if busy => (fill("agent.working", &[("time", &clock(l.since.elapsed().as_secs_f64()))]), TEXT),
+            Some(l) if busy => {
+                let text = if l.bridge.as_ref().is_some_and(Acp::opening) { "agent.starting" } else { "agent.working" };
+                (fill(text, &[("time", &clock(l.since.elapsed().as_secs_f64()))]), TEXT)
+            }
             Some(_) => (tr("agent.idle").to_string(), DIM),
             None => (String::new(), DIM),
         };
         let model = live.map(|l| l.session.model.clone()).filter(|m| !m.is_empty());
+        let agent = live.map_or(self.settings.agent, |l| l.session.agent());
+        let pills = if live.is_none() { self.agent_pills(cx) } else { vec![] };
         let modes = Mode::ALL.map(|m| {
-            pill(m.id(), "", m.label(), m == self.settings.mode)
-                .tip(m.about())
-                .click(cx.listener(move |s, _, _, cx| s.set_mode(m, cx)))
+            pill(m.id(), "", m.label(), m == self.settings.mode_of(agent))
+                .tip(m.about(agent))
+                .click(cx.listener(move |s, _, _, cx| s.set_mode_of(agent, m, cx)))
         });
         div()
             .px(px(20.))
@@ -342,7 +419,10 @@ impl Studio {
                 Some(l) if busy => spinner(12., l.since).into_any_element(),
                 _ => icon("spark", 13., YELLOW).into_any_element(),
             })
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.settings.agent.name))
+            .map(|d| match pills.is_empty() {
+                true => d.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(agent.name)),
+                false => d.child(div().flex().gap(px(1.)).children(pills)),
+            })
             .child(note(status.0).text_color(rgb(status.1)))
             .children(model.map(chip))
             .child(div().flex_1())
@@ -351,7 +431,7 @@ impl Studio {
             .when(live.is_some() && !draft, |d| {
                 d.child(
                     icon_button("new-session", "plus", tr("agent.new_session"))
-                        .click_if(!busy, cx.listener(|s, _, _, cx| s.new_session(cx))),
+                        .click_if(!busy, cx.listener(|s, _, window, cx| s.new_session(window, cx))),
                 )
             })
     }
@@ -532,7 +612,7 @@ impl Studio {
         };
         if questions.is_empty() {
             let (name, detail) = ask.tool.line(&root);
-            let title = fill("ask.permission", &[("agent", self.settings.agent.name), ("what", &name)]);
+            let title = fill("ask.permission", &[("agent", live.session.agent().name), ("what", &name)]);
             return panel
                 .child(head(title).when(waiting > 1, |d| d.child(chip(waiting.to_string()))))
                 .child(note(detail))
@@ -547,7 +627,10 @@ impl Studio {
                         )
                         .child(
                             button("allow-always", tr("ask.always"), None, Look::Plain)
-                                .tip(fill("ask.always.tip", &[("agent", self.settings.agent.name)]))
+                                .tip({
+                                    let a = live.session.agent();
+                                    fill(if a.checks() { "ask.always.tip" } else { "ask.always.free" }, &[("agent", a.name)])
+                                })
                                 .click(cx.listener(|s, _, _, cx| s.allow_always(cx))),
                         )
                         .child(
@@ -622,7 +705,7 @@ impl Studio {
             })
             .child(
                 button("send-agent", tr("agent.send"), Some("sent"), Look::Main)
-                    .click_if(!empty && self.agent_program.is_some(), cx.listener(|s, _, window, cx| s.send_composer(window, cx))),
+                    .click_if(!empty && self.program_of(self.agent_here()).is_some(), cx.listener(|s, _, window, cx| s.send_composer(window, cx))),
             )
     }
 }

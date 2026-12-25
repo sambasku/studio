@@ -151,7 +151,7 @@ impl Step {
             Step::CheckScript => vec![engine("check_narasi.py"), "narasi.md".into()],
             Step::VoiceText => vec![engine("voicestudio.py"), "narasi.md".into()],
         };
-        Ok(Cmd { program, args, cwd: ep.dir.clone() })
+        Ok(Cmd { program, args, cwd: ep.dir.clone(), env: vec![] })
     }
 }
 
