@@ -37,7 +37,7 @@ const fn acp(id: &'static str, name: &'static str, program: &'static str, args: 
 const OPENCODE_ASKS: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#;
 
 /// The first one is the default. Another agent with the Agent Client Protocol is one more line.
-pub static AGENTS: [Agent; 5] = [
+pub static AGENTS: [Agent; 4] = [
     Agent { id: "claude", name: "Claude", program: "claude", speaks: Speaks::Claude },
     Agent {
         speaks: Speaks::Acp { args: &["acp"], env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ASKS)], login: None },
@@ -49,7 +49,6 @@ pub static AGENTS: [Agent; 5] = [
         ..acp("cursor", "Cursor", "cursor-agent", &[])
     },
     acp("hermes", "Hermes", "hermes", &["acp"]),
-    acp("qwen", "Qwen", "qwen", &["--acp"]),
 ];
 
 pub fn by_id(id: &str) -> &'static Agent {
@@ -111,6 +110,17 @@ impl Agent {
     /// Whether its Auto mode still checks what is risky. The others just go on.
     pub fn checks(&self) -> bool {
         matches!(self.speaks, Speaks::Claude)
+    }
+
+    /// What ends a turn when its program is not signed in.
+    pub fn not_signed_in(&self) -> String {
+        let text = if self.login().is_some() { "agent.sign_in.here" } else { "agent.sign_in" };
+        fill(text, &[("agent", self.name), ("program", self.program)])
+    }
+
+    /// The command that lets the person sign in with a browser, for an agent whose command needs no terminal.
+    pub fn sign_in(&self, program: PathBuf, root: &Path) -> Option<Cmd> {
+        self.login().map(|_| Cmd { program, args: vec!["login".into()], cwd: root.into(), env: vec![] })
     }
 
     pub fn login(&self) -> Option<&'static str> {

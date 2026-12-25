@@ -139,6 +139,62 @@ impl Studio {
         all.into_iter().map(one).collect()
     }
 
+    /// Let the agent's own program open its sign-in page in the browser, and wait for it.
+    fn sign_in(&mut self, agent: &'static Agent, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(program), Some(root)) = (self.program_of(agent), self.root.clone()) else { return };
+        let Some(cmd) = agent.sign_in(program, &root) else { return };
+        let (run, mut events) = match job::start(&cmd) {
+            Ok(r) => r,
+            Err(e) => return self.fail(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), "", cx),
+        };
+        self.turns += 1;
+        let turn = self.turns;
+        self.signing = Some((turn, run));
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt as _;
+            // what it prints is a link that signs in, so it goes into no log
+            let mut ok = false;
+            while let Some(event) = events.next().await {
+                if let job::Event::End(good) = event {
+                    ok = good;
+                }
+            }
+            let _ = this.update_in(cx, |s, window, cx| {
+                // stopped by the person
+                if s.signing.take_if(|(t, _)| *t == turn).is_none() {
+                    return;
+                }
+                if ok {
+                    // a program that is still open may remember that it was not signed in
+                    for l in s.agents.values_mut().filter(|l| !l.session.busy && l.session.agent().id == agent.id) {
+                        (l.run, l.bridge) = (None, None);
+                    }
+                }
+                s.tell(fill(if ok { "agent.sign_in.done" } else { "agent.sign_in.failed" }, &[("agent", agent.name)]), !ok, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Under a turn that ended because nobody is signed in.
+    fn sign_in_bar(&self, agent: &'static Agent, cx: &mut Context<Self>) -> Div {
+        let bar = div().pt(px(6.)).flex().items_center().gap(px(8.));
+        if self.signing.is_some() {
+            return bar.child(note(tr("agent.sign_in.wait"))).child(button("sign-in-stop", tr("agent.stop"), Some("stop"), Look::Quiet).click(
+                cx.listener(|s, _, _, cx| {
+                    s.signing = None;
+                    cx.notify();
+                }),
+            ));
+        }
+        bar.child(
+            button("sign-in", tr("agent.sign_in.go"), Some("user"), Look::Main)
+                .tip(tr("agent.sign_in.go.tip"))
+                .click(cx.listener(move |s, _, window, cx| s.sign_in(agent, window, cx))),
+        )
+    }
+
     pub(super) fn agent_busy(&self) -> bool {
         self.agents.values().any(|l| l.session.busy)
     }
@@ -527,6 +583,9 @@ impl Studio {
             Item::Used(tool) => self.tool_row(i, tool, live.open.contains(&i), cx).into_any_element(),
             Item::Ended { ok, stopped, seconds, why } => {
                 let time = clock(*seconds as f64);
+                let agent = live.session.agent();
+                let last = i + 1 == live.session.items.len();
+                let sign_in = last && !ok && agent.login().is_some() && *why == agent.not_signed_in();
                 let (glyph, color, text) = match (ok, stopped) {
                     (true, _) => ("check", GREEN, fill("agent.done", &[("time", &time)])),
                     (_, true) => ("stop", DIM, tr("agent.stopped").to_string()),
@@ -536,7 +595,7 @@ impl Studio {
                     .child(lead(glyph, color))
                     .child(body(12., color).child(text).when(!why.trim().is_empty(), |d| {
                         d.child(div().text_color(rgb(DIM)).child(why.trim().to_string()))
-                    }))
+                    }).when(sign_in, |d| d.child(self.sign_in_bar(agent, cx))))
                     .into_any_element()
             }
         }

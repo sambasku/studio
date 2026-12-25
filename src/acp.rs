@@ -1,5 +1,5 @@
 //! Agents that speak the Agent Client Protocol (agentclientprotocol.com), JSON-RPC over one line each: OpenCode, Cursor,
-//! Hermes, Qwen. This translates both directions to the lines of `claude -p`, so the session, its log and the page know
+//! Hermes. This translates both directions to the lines of `claude -p`, so the session, its log and the page know
 //! only one language. It is also where permissions are decided: these agents are always made to ask, and the mode
 //! says which questions reach the person.
 use crate::agent::{Agent, Mode, scope};
@@ -264,7 +264,7 @@ impl Acp {
             (call, Some(e)) => {
                 self.phase = if matches!(call, Call::Hello | Call::Login) { Phase::Fresh } else { Phase::Closed };
                 self.queue.clear();
-                let why = if matches!(call, Call::Login) { self.sign_in() } else { self.reason(e) };
+                let why = if matches!(call, Call::Login) { self.agent.not_signed_in() } else { self.reason(e) };
                 self.over(Some(why), out);
             }
             (call, None) => {
@@ -306,14 +306,10 @@ impl Acp {
         }
     }
 
-    fn sign_in(&self) -> String {
-        fill("agent.sign_in", &[("agent", self.agent.name), ("program", self.agent.program)])
-    }
-
     fn reason(&self, e: &Value) -> String {
         let said = e["message"].as_str().unwrap_or_default();
         if e["code"] == -32000 {
-            return self.sign_in();
+            return self.agent.not_signed_in();
         }
         let more = ["details", "message"].iter().find_map(|k| e["data"][k].as_str()).filter(|m| !said.contains(m));
         match more {

@@ -659,6 +659,26 @@ fn a_failed_step_can_be_reported(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn signing_in_starts_from_the_error_it_ended_with(cx: &mut TestAppContext) {
+    use studio::agent::by_id;
+    let b = Bench::new();
+    let refused = [
+        r#"{"jsonrpc":"2.0","id": 1,"result":{"agentCapabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","id": 2,"error":{"code":-32602,"message":"Invalid params"}}"#,
+    ];
+    fs::write(b.root().join("stream"), refused.join("\n")).unwrap();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| s.settings.agent = by_id("cursor"));
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.items.len() > 1 && !s.agents["27_acara"].session.busy);
+    click(cx, "sign-in");
+    wait(cx, &studio, |s| s.signing.is_none());
+    assert_eq!(notice(cx, &studio), fill("agent.sign_in.done", &[("agent", "Cursor")]));
+    studio.read_with(cx, |s, _| assert!(s.agents["27_acara"].run.is_none(), "the next message starts it afresh"));
+}
+
+#[gpui::test]
 fn another_agent_is_followed_and_keeps_its_session(cx: &mut TestAppContext) {
     use studio::agent::{Item, by_id};
     let b = Bench::new();

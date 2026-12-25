@@ -178,6 +178,8 @@ pub struct Studio {
     shelf: Shelf,
     /// by episode
     agents: HashMap<String, Live>,
+    /// a program that waits for the person to sign in
+    signing: Option<(usize, job::Running)>,
     /// how many programs of the agent were started
     turns: usize,
     composer: Entity<InputState>,
@@ -404,6 +406,7 @@ impl Studio {
             tools: vec![],
             shelf: Shelf::default(),
             agents: HashMap::new(),
+            signing: None,
             turns: 0,
             composer,
             drawing: false,
