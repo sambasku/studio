@@ -1,0 +1,168 @@
+//! The few controls every page shares, shaped after Togok's.
+use super::motion::pop;
+use super::theme::*;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_component::tooltip::Tooltip;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    /// the one thing to do next
+    Main,
+    Plain,
+    /// only text until the pointer is on it
+    Quiet,
+}
+
+pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
+    svg().path(name).size(px(size)).flex_none().text_color(rgb(color))
+}
+
+pub fn button(id: impl Into<ElementId>, label: &'static str, glyph: Option<&'static str>, look: Look) -> Stateful<Div> {
+    let ink = match look {
+        Look::Main => INK,
+        Look::Plain => TEXT,
+        Look::Quiet => DIM,
+    };
+    let id = id.into();
+    let base = div()
+        .id(id.clone())
+        .debug_selector(|| id.to_string())
+        .h(px(24.))
+        .px(px(8.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .whitespace_nowrap()
+        .text_color(rgb(ink))
+        .children(glyph.map(|g| pop(g, 12., ink)))
+        .child(label);
+    match look {
+        Look::Main => base.px(px(12.)).font_weight(FontWeight::SEMIBOLD).bg(rgb(YELLOW)),
+        Look::Plain => base.bg(rgb(RAISED)).hover(|s| s.bg(rgb(LINE))),
+        Look::Quiet => base.hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT))),
+    }
+}
+
+/// A tab; the open one has a box and a yellow icon.
+pub fn pill(id: &'static str, glyph: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .text_color(rgb(if on { TEXT } else { DIM }))
+        .map(|d| if on { d.bg(rgb(ACTIVE)) } else { d.hover(|s| s.text_color(rgb(TEXT))) })
+        .child(if on { pop(glyph, 13., YELLOW).into_any_element() } else { icon(glyph, 13., DIM).into_any_element() })
+        .child(label)
+}
+
+pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, tip: &'static str) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(|| id.to_string())
+        .size(px(22.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .hover(|s| s.bg(rgb(LINE)))
+        .child(pop(glyph, 13., DIM))
+        .tip(tip)
+}
+
+/// The full text of something that is shown shortened.
+pub trait Tip: StatefulInteractiveElement + Sized {
+    fn tip(self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.tooltip(move |window, cx| {
+            let text = text.clone();
+            Tooltip::element(move |_, _| div().max_w(px(300.)).text_size(px(11.5)).line_height(px(15.)).child(text.clone()))
+                .build(window, cx)
+        })
+    }
+}
+impl Tip for Stateful<Div> {}
+
+/// A click handler, or a dimmed control when it cannot be used now.
+pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
+    fn click_if(self, on: bool, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        if on { self.cursor_pointer().active(|s| s.opacity(0.7).top(px(1.))).on_click(f) } else { self.opacity(0.4) }
+    }
+    fn click(self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click_if(true, f)
+    }
+}
+impl Clickable for Stateful<Div> {}
+
+/// `tip` explains what the short title cannot; it may be empty.
+pub fn heading(glyph: &'static str, text: &'static str, tip: &'static str) -> Stateful<Div> {
+    div()
+        .id(text)
+        .when(!tip.is_empty(), |d| d.tip(tip))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(icon(glyph, 13., YELLOW))
+        .child(text)
+}
+
+pub fn note(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(11.5)).line_height(px(15.)).text_color(rgb(DIM)).child(text.into())
+}
+
+pub fn checkbox(done: bool) -> Div {
+    div()
+        .size(px(15.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if done { YELLOW } else { DIM }))
+        .when(done, |d| d.bg(rgb(YELLOW)).child(pop("check", 11., INK)))
+}
+
+/// The bar under a page: what is going on at the left, what to do at the right.
+pub fn footer(text: impl Into<SharedString>, tip: impl Into<SharedString>) -> Div {
+    let tip = tip.into();
+    div()
+        .h(px(FOOTER))
+        .px(px(20.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .child(
+            div().id("status").flex_1().min_w_0().when(!tip.is_empty(), |d| d.tip(tip)).child(note(text).one_line()),
+        )
+}
+pub const FOOTER: f32 = 44.;
+
+/// One line that ends in "..." when it does not fit. gpui 0.2 keeps the first, unlimited measurement of text that
+/// never wraps, so `truncate()` only cuts it off; a clamp to one line is measured again at the real width.
+pub trait OneLine: Styled + Sized {
+    fn one_line(self) -> Self {
+        self.lines(1)
+    }
+    fn lines(self, n: usize) -> Self {
+        self.overflow_hidden().text_ellipsis().line_clamp(n)
+    }
+}
+impl OneLine for Div {}

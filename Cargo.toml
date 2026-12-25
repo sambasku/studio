@@ -1,0 +1,37 @@
+[package]
+name = "sambasku-studio"
+version = "0.1.0"
+edition = "2024"
+description = "Desktop app to manage SambasKu episodes: audio, images, scripts and production"
+publish = false
+
+[lib]
+name = "studio"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures = "0.3"
+# gpui 0.3 needs a Rust newer than 1.99, and gpui-component 0.5.1 is the last release on gpui 0.2.
+# runtime_shaders compiles the shaders when the app opens, so the Metal Toolchain is not needed.
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui-component = "0.5.1"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSObject", "NSEnumerator"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
+smallvec = "1"
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.release]
+strip = true
