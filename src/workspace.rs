@@ -161,7 +161,10 @@ fn point(there: &Path, here: &Path) -> io::Result<()> {
     if here.exists() {
         return Ok(());
     }
-    let out = crate::system::program("cmd").args(["/C", "mklink", "/J"]).arg(here).arg(there).output()?;
+    // cmd takes "/skills" for a switch, and "&" for the next command unless it is quoted
+    use std::os::windows::process::CommandExt as _;
+    let quoted = |p: &Path| format!("\"{}\"", p.components().collect::<PathBuf>().display());
+    let out = crate::system::program("cmd").args(["/C", "mklink", "/J"]).raw_arg(quoted(here)).raw_arg(quoted(there)).output()?;
     match out.status.success() {
         true => Ok(()),
         false => Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())),

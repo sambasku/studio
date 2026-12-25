@@ -45,6 +45,8 @@ fn all(dir: &Path) -> Vec<(PathBuf, String)> {
 fn a_workspace_borrows_and_the_main_folder_stays_as_it_is() {
     let t = tempfile::tempdir().unwrap();
     let at = common::real(t.path());
+    // a name that a command line could misread
+    let at = at.join("kerja & rumah");
     let main = main_folder(&at);
     let before = all(&main);
     let ws = create(&at, " Kelas Sambas! ", &main).unwrap();
