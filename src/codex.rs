@@ -18,6 +18,10 @@ impl Both {
         self.app.push(json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
     }
 
+    fn request(&mut self, id: &Value, method: &str, params: Value) {
+        self.app.push(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string());
+    }
+
     fn answer(&mut self, id: &Value, result: Value) {
         self.app.push(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string());
     }
@@ -56,6 +60,8 @@ pub struct Codex {
     stop: bool,
     /// what it is working on, for the question about it
     items: HashMap<String, Value>,
+    /// the forms that wait: questions of its own, or a form of another server that goes through as it is
+    forms: HashMap<String, bool>,
     /// the last thing was a message, and the next one starts a new paragraph
     said: bool,
 }
@@ -63,6 +69,33 @@ pub struct Codex {
 /// How `Acp` sees that nobody is signed in.
 const SIGNED_OUT: i64 = -32000;
 const FAILED: i64 = -32603;
+
+/// Its questions as a form, with a field of its own for an answer that is none of the options.
+fn questions(all: &Value) -> Value {
+    let (mut fields, mut needed) = (serde_json::Map::new(), vec![]);
+    for q in all.as_array().into_iter().flatten() {
+        let key = q["id"].as_str().unwrap_or_default();
+        let options = q["options"].as_array().map_or(&[][..], |o| o);
+        let mut field = json!({"type": "string", "title": q["header"], "description": q["question"]});
+        if !options.is_empty() {
+            field["oneOf"] = options.iter().map(|o| json!({"const": o["label"], "title": o["label"], "description": o["description"]})).collect();
+        }
+        fields.insert(key.into(), field);
+        needed.push(key);
+        if !options.is_empty() && q["isOther"] == true {
+            fields.insert(format!("{key}_custom"), json!({"type": "string"}));
+        }
+    }
+    json!({"type": "object", "properties": fields, "required": needed})
+}
+
+fn answers(content: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for (key, value) in content.as_object().into_iter().flatten() {
+        out.insert(key.strip_suffix("_custom").unwrap_or(key).into(), json!({"answers": [value]}));
+    }
+    out.into()
+}
 
 impl Codex {
     fn call(&mut self, what: Call, method: &str, params: Value, out: &mut Both) {
@@ -117,6 +150,11 @@ impl Codex {
                 self.interrupt(&mut out);
             }
             Some(_) => {}
+            None if self.forms.contains_key(&id.to_string()) => {
+                let own = self.forms.remove(&id.to_string()) == Some(true);
+                let result = if own { json!({"answers": answers(&o["result"]["content"])}) } else { o["result"].clone() };
+                out.agent.push(json!({"id": id, "result": result}).to_string());
+            }
             None => {
                 let decision = o["result"]["outcome"]["optionId"].as_str().unwrap_or("cancel");
                 out.agent.push(json!({"id": id, "result": {"decision": decision}}).to_string());
@@ -224,6 +262,10 @@ impl Codex {
                 }
             }
             _ if !ours => {}
+            "serverRequest/resolved" => {
+                self.forms.remove(&p["requestId"].to_string());
+                out.say("$/cancel_request", json!({"requestId": p["requestId"]}));
+            }
             "turn/started" => self.begun(&p["turn"]["id"], out),
             "item/agentMessage/delta" => out.update(text("agent_message_chunk", p["delta"].as_str().unwrap_or_default())),
             "item/reasoning/summaryTextDelta" => {
@@ -279,6 +321,19 @@ impl Codex {
             "item/permissions/requestApproval" => {
                 return out.agent.push(json!({"id": id, "result": {"permissions": {}, "scope": "turn"}}).to_string());
             }
+            // a secret belongs in no window of ours
+            "item/tool/requestUserInput" if p["questions"].as_array().into_iter().flatten().any(|q| q["isSecret"] == true) => {
+                log::warn!("Codex asked for a secret, which is not given here");
+                return out.agent.push(json!({"id": id, "result": {"answers": {}}}).to_string());
+            }
+            "item/tool/requestUserInput" => {
+                self.forms.insert(id.to_string(), true);
+                return out.request(id, "elicitation/create", json!({"mode": "form", "requestedSchema": questions(&p["questions"])}));
+            }
+            "mcpServer/elicitation/request" => {
+                self.forms.insert(id.to_string(), false);
+                return out.request(id, "elicitation/create", p.clone());
+            }
             _ => {
                 log::warn!("Codex asked for {method}, which is not supported");
                 let error = json!({"code": -32601, "message": format!("{method} is not supported")});
@@ -287,7 +342,7 @@ impl Codex {
         }
         let options = json!([{"optionId": "accept", "kind": "allow_once"}, {"optionId": "decline", "kind": "reject_once"}]);
         let question = json!({"toolCall": call, "options": options});
-        out.app.push(json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": question}).to_string());
+        out.request(id, "session/request_permission", question);
     }
 
     // ------------------------------------------------------------ the model

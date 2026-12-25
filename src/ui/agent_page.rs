@@ -22,8 +22,7 @@ pub struct Live {
     list: ListState,
     /// opened tools
     open: HashSet<usize>,
-    /// what was picked for each question that is waiting
-    picked: Vec<String>,
+    form: Answers,
     since: Instant,
     /// which program it is, whatever the episode is called by now
     turn: usize,
@@ -32,10 +31,29 @@ pub struct Live {
     pub ended: Option<Instant>,
 }
 
+/// What the person has picked and typed for the question that waits.
+#[derive(Default)]
+struct Answers {
+    /// which question it is for
+    request: String,
+    picked: Vec<Vec<String>>,
+    own: Vec<Entity<InputState>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Answers {
+    /// The answers to question `q`: what is typed takes the place of an option, or comes on top where several are allowed.
+    fn of(&self, q: usize, many: bool, cx: &App) -> Vec<String> {
+        let own = self.own.get(q).map(|i| i.read(cx).value().trim().to_string()).filter(|t| !t.is_empty());
+        let picked = self.picked.get(q).filter(|_| many || own.is_none()).cloned().unwrap_or_default();
+        picked.into_iter().chain(own).collect()
+    }
+}
+
 impl Live {
     fn new(session: Session, log: Log) -> Self {
         let list = ListState::new(session.items.len(), ListAlignment::Bottom, px(400.));
-        Self { session, run: None, bridge: None, log, list, open: HashSet::new(), picked: vec![], since: Instant::now(), turn: 0, before: Shape::default(), ended: None }
+        Self { session, run: None, bridge: None, log, list, open: HashSet::new(), form: Answers::default(), since: Instant::now(), turn: 0, before: Shape::default(), ended: None }
     }
 
     /// What the episode was made from: the first thing that was said.
@@ -93,7 +111,7 @@ impl Live {
     fn hear(&mut self, line: String) -> bool {
         let out = match &mut self.bridge {
             Some(b) => b.read(&line),
-            None => Out { agent: vec![], session: vec![line] },
+            None => Out { agent: studio::agent::no_answer(&line).into_iter().collect(), session: vec![line] },
         };
         self.pass(out)
     }
@@ -310,6 +328,7 @@ impl Studio {
                             job::Event::Line(line) => {
                                 let menu = live.menu(&line);
                                 let changed = live.hear(line);
+                                Self::fresh_answers(live, window, cx);
                                 if let Some(menu) = menu {
                                     s.menus.insert(live.session.agent().id, menu);
                                 }
@@ -465,12 +484,56 @@ impl Studio {
         }));
     }
 
+    /// Fresh fields for the first question that waits, unless they are there already.
+    fn fresh_answers(live: &mut Live, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = live.session.asks.first() else {
+            live.form = Answers::default();
+            return;
+        };
+        if live.form.request == ask.request {
+            return;
+        }
+        let mut form = Answers { request: ask.request.clone(), ..Default::default() };
+        for q in ask.questions() {
+            let hint = tr(if q.number { "ask.own.number" } else { "ask.own" });
+            let own = cx.new(|cx| InputState::new(window, cx).auto_grow(1, LINES).placeholder(hint));
+            form._subs.push(cx.subscribe(&own, |_, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+            form.picked.push(vec![]);
+            form.own.push(own);
+        }
+        live.form = form;
+    }
+
+    fn pick(&mut self, q: usize, label: &str, many: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live) = self.selected.as_ref().and_then(|id| self.agents.get_mut(id)) else { return };
+        let (Some(picked), Some(own)) = (live.form.picked.get_mut(q), live.form.own.get(q)) else { return };
+        let typed = !own.read(cx).value().trim().is_empty();
+        if !many && typed {
+            own.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        match picked.iter().position(|p| p == label) {
+            Some(_) if !many && typed => {}
+            Some(i) => drop(picked.remove(i)),
+            None => {
+                if !many {
+                    picked.clear();
+                }
+                picked.push(label.into());
+            }
+        }
+        cx.notify();
+    }
+
     /// Answer the waiting question with what `line` makes of the session.
-    fn answer(&mut self, line: impl FnOnce(&mut Session) -> Option<String>, cx: &mut Context<Self>) {
+    fn answer(&mut self, line: impl FnOnce(&mut Session) -> Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(live) = self.selected.as_ref().and_then(|id| self.agents.get_mut(id)) else { return };
         let line = line(&mut live.session);
-        live.picked.clear();
         line.into_iter().for_each(|l| live.send(l));
+        Self::fresh_answers(live, window, cx);
         cx.notify();
     }
 
@@ -484,11 +547,12 @@ impl Studio {
     }
 
     /// Never ask again: everything that waits goes through, and from now on it works on its own.
-    fn allow_always(&mut self, cx: &mut Context<Self>) {
+    fn allow_always(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = self.agent_here();
         self.set_mode_of(agent, Mode::Auto, cx);
         for live in self.agents.values_mut().filter(|l| l.session.agent().id == agent.id) {
             live.session.allow_all().into_iter().for_each(|l| live.send(l));
+            Self::fresh_answers(live, window, cx);
         }
     }
 
@@ -576,18 +640,26 @@ impl Studio {
             // beside the library's own list there is not room for all of it on one line
             .flex_wrap()
             .items_center()
-            .gap_x(px(8.))
-            .gap_y(px(4.))
-            .child(match live {
-                Some(l) if busy => spinner(12., l.since).into_any_element(),
-                _ => icon("spark", 13., YELLOW).into_any_element(),
-            })
-            .map(|d| match pills.is_empty() {
-                true => d.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(agent.name)),
-                false => d.child(div().flex().gap(px(1.)).children(pills)),
-            })
-            .child(note(status.0).text_color(rgb(status.1)))
-            .child(self.model_button("choose-model", agent, live.map(|l| l.session.model.as_str()), cx))
+            .gap(px(4.))
+            // a group of its own: beside a margin that takes all the room, the gaps were lost
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(match live {
+                        Some(l) if busy => spinner(12., l.since).into_any_element(),
+                        _ => icon("spark", 13., YELLOW).into_any_element(),
+                    })
+                    .map(|d| match pills.is_empty() {
+                        true => d.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(agent.name)),
+                        false => d.child(div().flex().gap(px(1.)).children(pills)),
+                    })
+                    .child(note(status.0).text_color(rgb(status.1)))
+                    .child(self.model_button("choose-model", agent, live.map(|l| l.session.model.as_str()), cx)),
+            )
             .child(
                 div()
                     .ml_auto()
@@ -811,7 +883,7 @@ impl Studio {
                         .gap(px(8.))
                         .child(
                             button("allow", tr("ask.allow"), Some("check"), Look::Main)
-                                .click(cx.listener(|s, _, _, cx| s.answer(|a| a.allow(0), cx))),
+                                .click(cx.listener(|s, _, window, cx| s.answer(|a| a.allow(0), window, cx))),
                         )
                         .child(
                             button("allow-always", tr("ask.always"), None, Look::Plain)
@@ -819,23 +891,29 @@ impl Studio {
                                     let a = live.session.agent();
                                     fill(if a.checks() { "ask.always.tip" } else { "ask.always.free" }, &[("agent", a.name)])
                                 })
-                                .click(cx.listener(|s, _, _, cx| s.allow_always(cx))),
+                                .click(cx.listener(|s, _, window, cx| s.allow_always(window, cx))),
                         )
                         .child(
                             button("deny", tr("ask.deny"), Some("close"), Look::Quiet)
-                                .click(cx.listener(|s, _, _, cx| s.answer(|a| a.deny(0), cx))),
+                                .click(cx.listener(|s, _, window, cx| s.answer(|a| a.deny(0), window, cx))),
                         ),
                 );
         }
-        let total = questions.len();
-        let ready = (0..total).all(|q| live.picked.get(q).is_some_and(|p| !p.is_empty()));
+        let chosen: Vec<Vec<String>> = questions.iter().enumerate().map(|(q, one)| live.form.of(q, one.many, cx)).collect();
+        // where nothing is required, no answer at all is what Skip is for
+        let ready = questions.iter().zip(&chosen).all(|(q, c)| q.takes(c)) && chosen.iter().any(|c| !c.is_empty());
         let rows = questions.into_iter().enumerate().map(|(q, question)| {
+            let many = question.many;
             let options = question.options.into_iter().enumerate().map(|(o, (label, about))| {
-                let on = live.picked.get(q) == Some(&label);
+                let on = chosen[q].contains(&label);
                 let pick = label.clone();
                 div()
-                    .id(("option", q * 10 + o))
+                    .id(("option", q * 100 + o))
                     .debug_selector(|| format!("option-{q}-{o}"))
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
                     .px(px(9.))
                     .py(px(4.))
                     .rounded(px(6.))
@@ -844,32 +922,33 @@ impl Studio {
                     .text_size(px(12.))
                     .hover(|s| s.bg(rgb(RAISED)))
                     .when(!about.is_empty(), |d| d.tip(about))
-                    .child(label)
-                    .click(cx.listener(move |s, _, _, cx| {
-                        if let Some(l) = s.selected.as_ref().and_then(|id| s.agents.get_mut(id)) {
-                            l.picked.resize(total.max(l.picked.len()), String::new());
-                            l.picked[q] = pick.clone();
-                        }
-                        cx.notify();
-                    }))
+                    .when(many && on, |d| d.child(icon("check", 11., YELLOW)))
+                    .child(div().min_w_0().child(label))
+                    .click(cx.listener(move |s, _, window, cx| s.pick(q, &pick, many, window, cx)))
             });
+            let own = live.form.own.get(q).filter(|_| question.own).cloned();
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(head(question.text))
+                .child(head(question.text).when(many, |d| d.child(chip(tr("ask.many")))))
                 .child(div().flex().flex_wrap().gap(px(6.)).children(options))
+                .children(own.map(|i| div().debug_selector(|| format!("own-{q}")).child(Input::new(&i).text_size(px(12.)))))
         });
-        panel.children(rows).child(
-            div().flex().gap(px(8.)).child(button("reply", tr("ask.reply"), Some("sent"), Look::Main).click_if(
-                ready,
-                cx.listener(|s, _, _, cx| {
-                    let picked = s.selected.as_ref().and_then(|id| s.agents.get(id)).map(|l| l.picked.clone()).unwrap_or_default();
-                    s.answer(|a| a.reply(0, &picked), cx)
-                }),
-            )).child(
-                button("skip", tr("ask.skip"), None, Look::Quiet).click(cx.listener(|s, _, _, cx| s.answer(|a| a.deny(0), cx))),
-            ),
+        // many questions scroll, and the buttons stay in sight
+        let rows = div().id("ask-rows").max_h(px(300.)).flex().flex_col().gap(px(12.)).overflow_y_scroll().children(rows);
+        panel.child(rows).child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    button("reply", tr("ask.reply"), Some("sent"), Look::Main)
+                        .click_if(ready, cx.listener(move |s, _, window, cx| s.answer(|a| a.reply(0, &chosen), window, cx))),
+                )
+                .child(
+                    button("skip", tr("ask.skip"), None, Look::Quiet)
+                        .click(cx.listener(|s, _, window, cx| s.answer(|a| a.deny(0), window, cx))),
+                ),
         )
     }
 

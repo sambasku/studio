@@ -44,9 +44,14 @@
   "ask.always.free": "Stop asking: {agent} does everything without asking or checking from now on. Choose Ask at the top to go back.",
   "ask.always.tip": "Stop asking: {agent} works on its own from now on and risky steps are still checked. Choose Ask at the top to go back.",
   "ask.deny": "Deny",
+  "ask.many": "Several allowed",
+  "ask.no": "No",
+  "ask.own": "Your own answer",
+  "ask.own.number": "A number",
   "ask.permission": "{agent} wants to: {what}",
   "ask.reply": "Answer",
   "ask.skip": "Skip",
+  "ask.yes": "Yes",
 
   "assets.add": "Add files",
   "assets.add.tip": "Choose audio, images or screen recordings. You can also drop files anywhere on this page.",
@@ -521,6 +526,7 @@
   "task.write": "Write script",
   "task.write.tip": "Write narasi.md and check it against the script rules.",
 
+  "tool.confirm": "get your yes",
   "tool.edit": "Edit",
   "tool.helper": "Helper",
   "tool.other": "Tool",

@@ -380,7 +380,7 @@ pub enum Item {
 /// The agent waits for an answer before it goes on.
 #[derive(Clone, Debug)]
 pub struct Ask {
-    request: String,
+    pub request: String,
     pub tool: Tool,
 }
 
@@ -388,6 +388,23 @@ pub struct Ask {
 pub struct Question {
     pub text: String,
     pub options: Vec<(String, String)>,
+    /// more than one may be picked
+    pub many: bool,
+    /// it takes an answer in the person's own words
+    pub own: bool,
+    pub number: bool,
+    pub optional: bool,
+}
+
+impl Question {
+    /// It can go out with these answers.
+    pub fn takes(&self, picked: &[String]) -> bool {
+        match picked {
+            [] => self.optional,
+            [one] if self.number => one.trim().parse::<f64>().is_ok(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -475,12 +492,15 @@ impl Session {
         self.answer(i, |_| json!({"behavior": "deny", "message": "The user declined this. Do not try it another way; ask what to do."}))
     }
 
-    /// The chosen option of every question, in order.
-    pub fn reply(&mut self, i: usize, chosen: &[String]) -> Option<String> {
+    /// What was picked for every question, in order.
+    pub fn reply(&mut self, i: usize, chosen: &[Vec<String>]) -> Option<String> {
         self.answer(i, |ask| {
             let mut input = ask.tool.input.clone();
-            let answers = ask.questions().into_iter().zip(chosen).map(|(q, a)| (q.text, Value::from(a.as_str())));
-            input["answers"] = Value::Object(answers.collect());
+            let answers = ask.questions().into_iter().zip(chosen).map(|(q, a)| (q.text, Value::from(a.join(", "))));
+            match input.get("picked") {
+                Some(_) => input["picked"] = json!(chosen),
+                None => input["answers"] = Value::Object(answers.collect()),
+            }
             json!({"behavior": "allow", "updatedInput": input})
         })
     }
@@ -734,6 +754,25 @@ pub fn made_by(agent: &Agent) -> String {
     json!({"type": "system", "subtype": "agent", "agent": agent.id}).to_string()
 }
 
+/// The answer to a request of Claude that nothing here can show, so that it does not wait for one forever.
+pub fn no_answer(line: &str) -> Option<String> {
+    if !line.contains("\"control_request\"") {
+        return None;
+    }
+    let o: Value = serde_json::from_str(line).ok()?;
+    let what = o["request"]["subtype"].as_str().filter(|s| *s != "can_use_tool")?;
+    if o["type"] != "control_request" {
+        return None;
+    }
+    log::warn!("Claude asked for {what}, which is not supported");
+    let id = &o["request_id"];
+    let response = match what {
+        "elicitation" => json!({"subtype": "success", "request_id": id, "response": {"action": "decline"}}),
+        _ => json!({"subtype": "error", "request_id": id, "error": format!("{what} is not supported")}),
+    };
+    Some(json!({"type": "control_response", "response": response}).to_string())
+}
+
 /// What `Session::replay` needs of one line in either direction, without pictures and signatures.
 pub fn keep(line: &str) -> Option<String> {
     let o: Value = serde_json::from_str(line).ok()?;
@@ -789,6 +828,11 @@ impl Ask {
         all.map(|q| Question {
             text: text(&q["question"]),
             options: q["options"].as_array().into_iter().flatten().map(|o| (text(&o["label"]), text(&o["description"]))).collect(),
+            many: q["multiSelect"] == true,
+            // Claude always takes one, and does not say so
+            own: q["own"] != false,
+            number: q["number"] == true,
+            optional: q["optional"] == true,
         })
         .collect()
     }
@@ -903,6 +947,7 @@ impl Tool {
                 }
             }
             Sort::Read | Sort::Search | Sort::Web => {}
+            Sort::Plan if self.text("plan").is_some() => add(Mark::Command, self.text("plan").unwrap_or_default()),
             _ => {
                 let input = serde_json::to_string_pretty(&self.input).unwrap_or_default();
                 add(Mark::Command, if input == "{}" || input == "null" { "" } else { &input });

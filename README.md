@@ -126,7 +126,7 @@ Tombol kuning selalu langkah berikutnya, memakai skrip `engine/` yang sama denga
 
 ![Agent](docs/agent.jpg)
 
-Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau Claude butuh izin, pertanyaannya muncul di bawah. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto). Agent selain Claude bisa menjalankan perintah yang ia anggap aman tanpa bertanya, dan mode Auto-nya tidak memeriksa langkah berisiko.
+Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau agent butuh izin atau bertanya, statusnya **Needs your answer** dan panel jawabannya muncul di bawah: pilih opsinya, tulis jawaban sendiri kalau agent menerimanya, atau klik **Skip**. Pertanyaan selalu ditampilkan, juga di mode Auto. Yang ditolak otomatis hanya permintaan yang tidak bisa ditampilkan, misalnya yang meminta kata sandi, dan tercatat di log. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto). Agent selain Claude bisa menjalankan perintah yang ia anggap aman tanpa bertanya, dan mode Auto-nya tidak memeriksa langkah berisiko.
 
 - **Model dan effort:** tombol di sebelah nama agent. Daftarnya ditanyakan ke program agent itu sendiri, pilihannya diingat per agent, dan berlaku juga di sesi yang sedang terbuka mulai pesan berikutnya. Effort hanya muncul kalau agent atau modelnya punya.
 - **Pesan panjang:** kolomnya ikut meninggi. Enter mengirim, Shift+Enter membuat baris baru.

@@ -6,6 +6,7 @@ pub mod assets;
 pub mod chime;
 pub mod codex;
 pub mod episode;
+pub mod form;
 pub mod git;
 pub mod history;
 pub mod job;

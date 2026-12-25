@@ -4,6 +4,7 @@
 //! says which questions reach the person.
 use crate::agent::{Agent, Mode, Start, scope};
 use crate::codex::Codex;
+use crate::form::Form;
 use crate::models::{Menu, Pick};
 use crate::text::{fill, tr};
 use serde_json::{Map, Value, json};
@@ -54,10 +55,55 @@ struct Known {
     going: bool,
 }
 
+/// What an answer has to look like.
+enum Wants {
+    /// one of these options
+    Permission(Value),
+    Form(Form),
+    /// the questions of Cursor
+    Questions(Form),
+    /// a yes to the plan of Cursor
+    Plan,
+}
+
+enum Said<'a> {
+    /// with what was picked for each question
+    Yes(&'a Value),
+    No,
+    /// the turn was stopped
+    Stopped,
+}
+
 struct Waiting {
     key: String,
     id: Value,
-    options: Value,
+    wants: Wants,
+}
+
+impl Waiting {
+    fn new(id: &Value, wants: Wants) -> Self {
+        Self { key: id.to_string(), id: id.clone(), wants }
+    }
+
+    fn answer(&self, said: Said) -> String {
+        const SKIPPED: &str = "The user skipped this.";
+        let result = match (&self.wants, said) {
+            (Wants::Permission(_), Said::Stopped) | (Wants::Questions(_) | Wants::Plan, Said::Stopped) => {
+                json!({"outcome": {"outcome": "cancelled"}})
+            }
+            (Wants::Permission(options), said) => json!({"outcome": choice(options, matches!(said, Said::Yes(_)))}),
+            (Wants::Form(form), Said::Yes(picked)) => json!({"action": "accept", "content": form.content(picked)}),
+            // to some a no ends the whole turn; where nothing is required, no answer is one too
+            (Wants::Form(form), Said::No) if form.can_be_empty() => json!({"action": "accept", "content": {}}),
+            (Wants::Form(_), Said::No) => json!({"action": "decline"}),
+            (Wants::Form(_), Said::Stopped) => json!({"action": "cancel"}),
+            (Wants::Questions(form), Said::Yes(picked)) => json!({"outcome": {"outcome": "answered", "answers": form.chosen(picked)}}),
+            (Wants::Questions(_), Said::No) => json!({"outcome": {"outcome": "skipped", "reason": SKIPPED}}),
+            (Wants::Plan, Said::Yes(_)) => json!({"outcome": {"outcome": "accepted"}}),
+            (Wants::Plan, Said::No) => json!({"outcome": {"outcome": "rejected", "reason": "The user declined this plan. Ask what to change."}}),
+        };
+        json!({"jsonrpc": "2.0", "id": self.id, "result": result}).to_string()
+    }
 }
 
 pub struct Acp {
@@ -213,13 +259,14 @@ impl Acp {
                 let yes = r["response"]["behavior"] == "allow";
                 if let Some(i) = self.asks.iter().position(|a| r["request_id"] == a.key.as_str()) {
                     let ask = self.asks.remove(i);
-                    out.agent.push(answer(&ask.id, &ask.options, yes));
+                    let picked = &r["response"]["updatedInput"]["picked"];
+                    out.agent.push(ask.answer(if yes { Said::Yes(picked) } else { Said::No }));
                 }
             }
             "control_request" if o["request"]["subtype"] == "interrupt" => {
                 self.queue.clear();
                 for a in self.asks.drain(..) {
-                    out.agent.push(json!({"jsonrpc": "2.0", "id": a.id, "result": {"outcome": {"outcome": "cancelled"}}}).to_string());
+                    out.agent.push(a.answer(Said::Stopped));
                 }
                 if self.prompting {
                     let params = json!({"sessionId": self.session});
@@ -237,7 +284,7 @@ impl Acp {
     fn hello(&mut self) -> Out {
         let mut out = Out::default();
         self.phase = Phase::Opening;
-        let can = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
+        let can = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}});
         let me = json!({"name": "sambasku-studio", "version": env!("CARGO_PKG_VERSION")});
         self.call(Call::Hello, "initialize", json!({"protocolVersion": 1, "clientCapabilities": can, "clientInfo": me}), &mut out);
         out
@@ -329,6 +376,11 @@ impl Acp {
         }
         match (o["method"].as_str(), o.get("id").filter(|id| !id.is_null())) {
             (Some("session/request_permission"), Some(id)) => self.asked(id, &o["params"], &mut out),
+            (Some("elicitation/create"), Some(id)) => self.form(id, &o["params"], &mut out),
+            // some put a line before the names that are their own
+            (Some(method), Some(id)) if method.trim_start_matches('_').starts_with("cursor/") => {
+                self.cursor(method.trim_start_matches('_'), id, &o["params"], &mut out);
+            }
             (Some(method), Some(id)) => {
                 // it hears no at once, so it never waits for an answer nobody is asked for
                 log::warn!("{} asked for {method}, which is not supported", self.agent.name);
@@ -336,6 +388,12 @@ impl Acp {
                 out.agent.push(json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string());
             }
             (Some("session/update"), None) if self.phase == Phase::Ready => self.update(&o["params"]["update"], &mut out),
+            // answered elsewhere, or no longer needed
+            (Some("$/cancel_request"), None) => {
+                let key = o["params"]["requestId"].to_string();
+                self.asks.retain(|a| a.key != key);
+                out.show(json!({"type": "control_cancel_request", "request_id": key}));
+            }
             (Some(_), None) => {}
             (None, id) => {
                 let call = id.and_then(Value::as_u64).and_then(|id| self.calls.remove(&id));
@@ -565,14 +623,59 @@ impl Acp {
                 _ => None,
             }
         };
-        if let Some(yes) = decided {
-            out.agent.push(answer(id, &p["options"], yes));
-            return;
+        let ask = Waiting::new(id, Wants::Permission(p["options"].clone()));
+        match decided {
+            Some(yes) => out.agent.push(ask.answer(if yes { Said::Yes(&Value::Null) } else { Said::No })),
+            None => self.ask(ask, &name, own, input, out),
         }
-        let key = id.to_string();
-        let request = json!({"subtype": "can_use_tool", "tool_name": name, "tool_use_id": own, "input": input});
-        out.show(json!({"type": "control_request", "request_id": key, "request": request}));
-        self.asks.push(Waiting { key, id: id.clone(), options: p["options"].clone() });
+    }
+
+    /// Put it to the person.
+    fn ask(&mut self, ask: Waiting, tool: &str, about: &str, input: Value, out: &mut Out) {
+        let request = json!({"subtype": "can_use_tool", "tool_name": tool, "tool_use_id": about, "input": input});
+        out.show(json!({"type": "control_request", "request_id": ask.key, "request": request}));
+        self.asks.push(ask);
+    }
+
+    /// Like a permission: in the mode that never asks it goes through.
+    fn confirm(&mut self, ask: Waiting, tool: &str, input: Value, out: &mut Out) {
+        match self.mode {
+            Mode::Auto => out.agent.push(ask.answer(Said::Yes(&Value::Null))),
+            _ => self.ask(ask, tool, "", input, out),
+        }
+    }
+
+    fn form(&mut self, id: &Value, p: &Value, out: &mut Out) {
+        let message = p["message"].as_str().unwrap_or_default();
+        // the other way to ask is a web page, which it was not told we can open
+        let form = if p["mode"] == "url" { None } else { Form::of_schema(message, &p["requestedSchema"]) };
+        let Some(form) = form else {
+            log::warn!("{} asked for something that cannot be shown: {}", self.agent.name, p["mode"]);
+            return out.agent.push(json!({"jsonrpc": "2.0", "id": id, "result": {"action": "decline"}}).to_string());
+        };
+        if form.is_confirm() {
+            let input = json!({"description": form.message()});
+            return self.confirm(Waiting::new(id, Wants::Form(form)), tr("tool.confirm"), input, out);
+        }
+        let input = form.input();
+        self.ask(Waiting::new(id, Wants::Form(form)), "AskUserQuestion", "", input, out);
+    }
+
+    fn cursor(&mut self, method: &str, id: &Value, p: &Value, out: &mut Out) {
+        match method {
+            "cursor/ask_question" => {
+                let form = Form::of_cursor(p);
+                let input = form.input();
+                self.ask(Waiting::new(id, Wants::Questions(form)), "AskUserQuestion", "", input, out);
+            }
+            // without an answer it takes its own plan for accepted
+            "cursor/create_plan" => {
+                let name = p["name"].as_str().or(p["overview"].as_str()).unwrap_or_default();
+                self.confirm(Waiting::new(id, Wants::Plan), "ExitPlanMode", json!({"subject": name, "plan": p["plan"]}), out);
+            }
+            // only tells what it does
+            _ => out.agent.push(json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()),
+        }
     }
 
     /// Every file it names, as a whole path.
@@ -615,15 +718,14 @@ fn show_result(id: &str, text: &str, failed: bool, out: &mut Out) {
 }
 
 /// Yes or no, for this once where the agent offers that.
-fn answer(id: &Value, options: &Value, yes: bool) -> String {
+fn choice(options: &Value, yes: bool) -> Value {
     let kinds = if yes { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] };
     let all = options.as_array().map_or(&[][..], |v| v);
     let option = kinds.iter().find_map(|k| all.iter().find(|o| o["kind"] == *k));
-    let outcome = match option {
+    match option {
         Some(o) => json!({"outcome": "selected", "optionId": o["optionId"]}),
         None => json!({"outcome": "cancelled"}),
-    };
-    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}}).to_string()
+    }
 }
 
 /// The name Claude has for a tool of this kind, which says how it is shown.

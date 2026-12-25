@@ -1039,3 +1039,47 @@ fn an_agent_that_only_answers_the_clue_is_told_to_make_the_episode(cx: &mut Test
     });
     assert_eq!(task(cx), whole);
 }
+
+#[gpui::test]
+fn the_questions_of_an_agent_are_answered_in_the_window(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let option = |v: &str| serde_json::json!({"const": v, "title": v});
+    let fields = serde_json::json!({
+        "q0": {"type": "string", "description": "Colour?", "oneOf": [option("Red"), option("Blue")]},
+        "q0_custom": {"type": "string"},
+        "q1": {"type": "array", "description": "Fruits?", "items": {"anyOf": [option("Apple"), option("Pear")]}},
+    });
+    let schema = serde_json::json!({"type": "object", "properties": fields, "required": ["q1"]});
+    let ask = |id: u8| format!(r#"{{"jsonrpc":"2.0","id": {id},"method":"elicitation/create","params":{{"message":"x","requestedSchema":{schema}}}}}"#);
+    let stream = [
+        r#"{"jsonrpc":"2.0","id": 1,"result":{"agentCapabilities":{}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id": 2,"result":{"sessionId":"s"}}"#.into(),
+        ask(50),
+        ask(51),
+        r#"{"jsonrpc":"2.0","id": 3,"result":{"stopReason":"end_turn"}}"#.into(),
+    ];
+    fs::write(b.root().join("stream"), stream.join("\n")).unwrap();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| s.settings.agent = studio::agent::by_id("opencode"));
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1);
+    let heard = || fs::read_to_string(b.root().join("heard")).unwrap();
+    let before = heard().lines().count();
+    click(cx, "option-0-0");
+    click(cx, "reply");
+    assert_eq!(heard().lines().count(), before, "one answer is still missing");
+    click(cx, "option-1-0");
+    click(cx, "option-1-1");
+    click(cx, "own-0");
+    cx.simulate_input("green");
+    click(cx, "reply");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1 && heard().lines().count() > before);
+    assert!(heard().lines().last().unwrap().contains(r#"{"q0_custom":"green","q1":["Apple","Pear"]}"#), "{}", heard());
+
+    // the next one begins empty
+    click(cx, "option-1-1");
+    click(cx, "reply");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    assert!(heard().lines().last().unwrap().contains(r#""content":{"q1":["Pear"]}"#), "{}", heard());
+}

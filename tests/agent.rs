@@ -121,7 +121,7 @@ fn a_question_is_answered_with_the_chosen_options() {
     s.read(QUESTION);
     let q = s.asks[0].questions();
     assert_eq!((q[0].text.as_str(), q[0].options.len()), ("Siapa lawan bicaranya?", 2));
-    let reply = json(s.reply(0, &["Napi".into()]));
+    let reply = json(s.reply(0, &[vec!["Napi".into()]]));
     assert_eq!(reply["response"]["response"]["updatedInput"]["answers"]["Siapa lawan bicaranya?"], "Napi");
 }
 
@@ -172,4 +172,15 @@ fn claude_may_read_the_mobile_app_but_not_change_it() {
     };
     assert_eq!(rules("/a b/mobile"), ["Read(//a b/mobile/**)", "Edit(//a b/mobile/**)"]);
     assert_eq!(rules(r"C:\kerja\mobile"), ["Read(//c/kerja/mobile/**)", "Edit(//c/kerja/mobile/**)"]);
+}
+
+#[test]
+fn a_request_nothing_can_show_gets_an_answer() {
+    use studio::agent::no_answer;
+    assert!(no_answer(QUESTION).is_none());
+    let ask = |what: &str| format!(r#"{{"type":"control_request","request_id":"e","request":{{"subtype":"{what}"}}}}"#);
+    assert_eq!(json(no_answer(&ask("elicitation")))["response"]["response"]["action"], "decline");
+    assert_eq!(json(no_answer(&ask("other")))["response"]["subtype"], "error");
+    // a file that only mentions it
+    assert!(no_answer(r#"{"type":"user","request":{"subtype":"x"},"text":"control_request"}"#).is_none());
 }

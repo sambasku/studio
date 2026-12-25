@@ -399,3 +399,140 @@ fn codex_without_a_login_says_so_and_never_gets_more_rights() {
     t.hear(ask("commandExecution", json!({"itemId": "d", "command": "ls"})));
     assert_eq!(t.sent.last().unwrap()["result"]["decision"], "accept");
 }
+
+/// The question of an agent, as OpenCode 2.6 asks it.
+fn form() -> Value {
+    let option = |v: &str| json!({"const": v.to_lowercase(), "title": v, "description": format!("Choose {v}")});
+    let fields = json!({
+        "q0": {"type": "string", "title": "Colour", "description": "Which colour?", "oneOf": [option("Red"), option("Blue")]},
+        "q0_custom": {"type": "string", "title": "Colour (other)", "description": "Type your own answer"},
+        "q1": {"type": "array", "title": "Fruits", "description": "Which fruits?", "items": {"anyOf": [option("Apple"), option("Pear")]}},
+        "q1_custom": {"type": "string", "title": "Fruits (other)"},
+        "count": {"type": "integer", "title": "How many?"},
+        "sure": {"type": "boolean", "title": "Sure?"},
+    });
+    json!({"mode": "form", "sessionId": "s", "message": "Questions", "requestedSchema": {"type": "object", "properties": fields, "required": []}})
+}
+
+impl Talk {
+    fn wants(&mut self, method: &str, params: Value) {
+        self.hear(json!({"jsonrpc": "2.0", "id": 0, "method": method, "params": params}));
+    }
+
+    fn give(&mut self, line: Option<String>) -> Value {
+        let out = self.acp.tell(&line.unwrap());
+        self.pass(out);
+        self.sent.last().unwrap()["result"].clone()
+    }
+
+    fn reply(&mut self, picked: &[&[&str]]) -> Value {
+        let picked: Vec<Vec<String>> = picked.iter().map(|p| p.iter().map(|s| s.to_string()).collect()).collect();
+        let line = self.session.reply(0, &picked);
+        self.give(line)
+    }
+
+    fn no(&mut self) -> Value {
+        let line = self.session.deny(0);
+        self.give(line)
+    }
+}
+
+#[test]
+fn the_form_of_an_agent_reaches_the_person_in_every_mode() {
+    let mut t = Talk::ready("opencode", Mode::Auto);
+    assert!(t.sent[0]["params"]["clientCapabilities"]["elicitation"]["form"].is_object(), "else it answers its own questions");
+    t.wants("elicitation/create", form());
+    let q = t.session.asks[0].questions();
+    let kinds: Vec<_> = q.iter().map(|q| (q.text.as_str(), q.options.len(), q.many, q.own, q.number)).collect();
+    let expected = [("Which colour?", 2, false, true, false), ("Which fruits?", 2, true, true, false), ("How many?", 0, false, true, true), ("Sure?", 2, false, false, false)];
+    assert_eq!(kinds, expected);
+    assert!(q[2].takes(&["3".into()]) && !q[2].takes(&["three".into()]) && q[2].takes(&[]));
+    let content = json!({"q0": "red", "q1": ["apple", "pear"], "q1_custom": "durian", "count": 3, "sure": false});
+    assert_eq!(t.reply(&[&["Red"], &["Apple", "Pear", "durian"], &["3"], &["No"]]), json!({"action": "accept", "content": content}));
+    assert!(t.session.asks.is_empty());
+
+    t.wants("elicitation/create", form());
+    assert_eq!(t.reply(&[&["green"], &[], &[], &[]])["content"], json!({"q0_custom": "green"}));
+    // a refusal would end its whole turn
+    t.wants("elicitation/create", form());
+    assert_eq!(t.no(), json!({"action": "accept", "content": {}}));
+    // it no longer wants to know
+    t.wants("elicitation/create", form());
+    t.hear(json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": 0}}));
+    assert!(t.session.asks.is_empty());
+    t.wants("elicitation/create", form());
+    let line = t.session.stop();
+    let out = t.acp.tell(&line);
+    t.pass(out);
+    assert_eq!(t.sent[t.sent.len() - 2]["result"], json!({"action": "cancel"}));
+}
+
+#[test]
+fn a_form_that_cannot_be_shown_is_declined_and_never_left_open() {
+    let mut t = Talk::ready("hermes", Mode::Ask);
+    t.wants("elicitation/create", json!({"mode": "url", "message": "x", "url": "https://example.com"}));
+    assert_eq!(t.sent.last().unwrap()["result"], json!({"action": "decline"}));
+    let odd = json!({"type": "object", "properties": {"a": {"type": "object"}}, "required": ["a"]});
+    t.wants("elicitation/create", json!({"message": "x", "requestedSchema": odd}));
+    assert_eq!(t.sent.last().unwrap()["result"], json!({"action": "decline"}));
+    t.wants("something/else", json!({}));
+    assert_eq!(t.sent.last().unwrap()["error"]["code"], -32601);
+
+    // the question of Hermes stands in the message
+    let answer = json!({"type": "object", "properties": {"answer": {"type": "string", "enum": ["Baim", "Napi"]}}, "required": ["answer"]});
+    t.wants("elicitation/create", json!({"message": "Siapa lawan bicaranya?", "requestedSchema": answer}));
+    assert_eq!(t.session.asks[0].questions()[0].text, "Siapa lawan bicaranya?");
+    assert_eq!(t.reply(&[&["Napi"]]), json!({"action": "accept", "content": {"answer": "Napi"}}));
+    t.wants("elicitation/create", json!({"message": "Siapa?", "requestedSchema": answer}));
+    assert_eq!(t.no(), json!({"action": "decline"}));
+
+    // only a yes: that is a permission
+    let yes = json!({"message": "Buka folder?", "requestedSchema": {"type": "object", "properties": {}}});
+    t.wants("elicitation/create", yes);
+    assert!(t.session.asks[0].questions().is_empty());
+    assert_eq!(t.no(), json!({"action": "decline"}));
+}
+
+#[test]
+fn cursor_asks_and_waits_for_a_yes_to_its_plan() {
+    let mut t = Talk::ready("cursor", Mode::Ask);
+    // it signs in between
+    t.ok(3, json!({"sessionId": "s"}));
+    let options = json!([{"id": "a", "label": "Baim"}, {"id": "b", "label": "Napi"}]);
+    let ask = json!({"title": "Tokoh", "questions": [{"id": "q", "prompt": "Siapa?", "options": options, "allowMultiple": true}]});
+    t.wants("cursor/ask_question", ask.clone());
+    assert!(!t.session.asks[0].questions()[0].own, "it knows only its options");
+    assert_eq!(t.reply(&[&["Baim", "Napi"]])["outcome"]["answers"], json!([{"questionId": "q", "selectedOptionIds": ["a", "b"]}]));
+    t.wants("_cursor/ask_question", ask);
+    assert_eq!(t.no()["outcome"]["outcome"], "skipped");
+    t.wants("cursor/create_plan", json!({"name": "Episode", "plan": "1. Tulis\n2. Cek"}));
+    assert!(t.session.asks[0].tool.body().iter().any(|(_, l)| l == "2. Cek"));
+    assert_eq!(t.no()["outcome"]["outcome"], "rejected");
+    t.wants("cursor/update_todos", json!({}));
+    assert_eq!(t.sent.last().unwrap()["result"], json!({}));
+}
+
+#[test]
+fn codex_gets_its_answers_in_its_own_shape() {
+    let mut t = Talk::new("codex", Mode::Ask, None);
+    t.say("Halo");
+    CODEX.lines().take_while(|l| !l.contains("requestApproval")).for_each(|l| t.hear(l));
+    let ask = |method: &str, p: Value| json!({"id": 40, "method": method, "params": p});
+    let question = |secret: bool| {
+        let options = json!([{"label": "Baim", "description": ""}, {"label": "Napi", "description": ""}]);
+        json!({"questions": [
+            {"id": "who", "header": "Tokoh", "question": "Siapa?", "options": options, "isOther": true, "isSecret": secret},
+            {"id": "why", "header": "Alasan", "question": "Kenapa?", "options": null},
+        ]})
+    };
+    t.hear(ask("item/tool/requestUserInput", question(false)));
+    assert_eq!(t.reply(&[&["Rino"], &["lucu"]]), json!({"answers": {"who": {"answers": ["Rino"]}, "why": {"answers": ["lucu"]}}}));
+    t.hear(ask("item/tool/requestUserInput", question(false)));
+    assert_eq!(t.no(), json!({"answers": {}}));
+    t.hear(ask("item/tool/requestUserInput", question(true)));
+    assert!(t.session.asks.is_empty() && t.sent.last().unwrap()["result"] == json!({"answers": {}}), "a secret is not typed here");
+    let server = json!({"mode": "form", "message": "Pakai alat ini?", "requestedSchema": {"type": "object", "properties": {}}});
+    t.hear(ask("mcpServer/elicitation/request", server));
+    let line = t.session.allow(0);
+    assert_eq!(t.give(line), json!({"action": "accept", "content": {}}));
+}
