@@ -123,6 +123,11 @@ pub enum Task {
     Improve,
 }
 
+/// The number of an episode that has no folder yet.
+fn number_of_draft(id: &str) -> Option<u32> {
+    id.ends_with('_').then(|| episode::number(id)).flatten()
+}
+
 impl Studio {
     /// The agent of the open session, or the chosen one as long as nothing was asked.
     pub(super) fn agent_here(&self) -> &'static Agent {
@@ -385,19 +390,31 @@ impl Studio {
     }
 
     /// Ask the same again, or ask it of another agent, which starts from nothing.
-    fn retry(&mut self, with: Option<&'static Agent>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn retry(&mut self, with: Option<&'static Agent>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
         let Some(live) = self.agents.get(&id).filter(|l| !l.session.busy) else { return };
         let asked = &live.session.asked;
         // an episode without a folder is still only its clue
         let first = with.is_some() && id.ends_with('_');
-        let Some((shown, text)) = if first { asked.first() } else { asked.last() }.cloned() else { return };
+        let Some((shown, mut text)) = if first { asked.first() } else { asked.last() }.cloned() else { return };
+        // Studio 0.0.1 kept the clue without the task around it, and an agent that gets only the clue talks about it
+        if let Some(number) = number_of_draft(&id).filter(|_| text == shown && shown == live.clue()) {
+            text = studio::agent::new_prompt(number, &shown);
+        }
         if let Some(agent) = with {
             self.new_live(&id);
             self.agents.get_mut(&id).expect("just made").hear(studio::agent::made_by(agent));
         }
         self.ask_agent(&shown, text, window, cx);
         self.hint(window, cx);
+    }
+
+    /// Say the whole task again to an agent that answered the clue and made nothing.
+    fn make_episode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, clue)) = self.selected.as_ref().and_then(|id| Some((id, self.agents.get(id)?.clue().to_string()))) else { return };
+        if let Some(number) = number_of_draft(id).filter(|_| !clue.is_empty()) {
+            self.ask_agent(&clue, studio::agent::new_prompt(number, &clue), window, cx);
+        }
     }
 
     /// Under a turn that did not end well: the ways to go on.
@@ -536,7 +553,12 @@ impl Studio {
                 let text = if l.bridge.as_ref().is_some_and(Acp::opening) { "agent.starting" } else { "agent.working" };
                 (fill(text, &[("time", &clock(l.since.elapsed().as_secs_f64()))]), TEXT)
             }
-            Some(_) => (tr("agent.idle").to_string(), DIM),
+            // nothing is open at its side: a question of its own has a panel, and stands above
+            Some(l) => match l.session.items.last() {
+                Some(Item::Ended { ok: true, .. }) => (tr("agent.idle").to_string(), DIM),
+                Some(Item::Ended { .. }) => (tr("agent.idle.not_good").to_string(), DIM),
+                _ => (String::new(), DIM),
+            },
             None => (String::new(), DIM),
         };
         let agent = live.map_or(self.settings.agent, |l| l.session.agent());
@@ -675,6 +697,7 @@ impl Studio {
                 let time = clock(*seconds as f64);
                 let agent = live.session.agent();
                 let last = i + 1 == live.session.items.len();
+                let draft = self.current().is_some_and(Episode::is_draft);
                 let sign_in = last && !ok && agent.login().is_some() && *why == agent.not_signed_in();
                 let (glyph, color, text) = match (ok, stopped) {
                     (true, _) => ("check", GREEN, fill("agent.done", &[("time", &time)])),
@@ -685,7 +708,21 @@ impl Studio {
                     .child(lead(glyph, color))
                     .child(body(12., color).child(text).when(!why.trim().is_empty(), |d| {
                         d.child(div().text_color(rgb(DIM)).child(why.trim().to_string()))
-                    }).when(last && !ok, |d| d.child(self.retry_bar(agent, sign_in, cx))))
+                    }).when(last && !ok, |d| d.child(self.retry_bar(agent, sign_in, cx))).when(last && *ok && draft, |d| {
+                        d.child(
+                            div()
+                                .pt(px(6.))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    button("make-episode", tr("agent.no_episode.go"), Some("spark"), Look::Main)
+                                        .click(cx.listener(|s, _, window, cx| s.make_episode(window, cx))),
+                                )
+                                .child(note(tr("agent.no_episode"))),
+                        )
+                    }))
                     .into_any_element()
             }
         }

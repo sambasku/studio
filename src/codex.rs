@@ -280,6 +280,7 @@ impl Codex {
                 return out.agent.push(json!({"id": id, "result": {"permissions": {}, "scope": "turn"}}).to_string());
             }
             _ => {
+                log::warn!("Codex asked for {method}, which is not supported");
                 let error = json!({"code": -32601, "message": format!("{method} is not supported")});
                 return out.agent.push(json!({"id": id, "error": error}).to_string());
             }

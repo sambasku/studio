@@ -330,6 +330,8 @@ impl Acp {
         match (o["method"].as_str(), o.get("id").filter(|id| !id.is_null())) {
             (Some("session/request_permission"), Some(id)) => self.asked(id, &o["params"], &mut out),
             (Some(method), Some(id)) => {
+                // it hears no at once, so it never waits for an answer nobody is asked for
+                log::warn!("{} asked for {method}, which is not supported", self.agent.name);
                 let error = json!({"code": -32601, "message": format!("{method} is not supported")});
                 out.agent.push(json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string());
             }

@@ -71,7 +71,7 @@ Klik **+** (⌘N), tulis satu clue, lalu Create. Claude yang memilih nama folder
 
 ![Episode baru](docs/new-episode.jpg)
 
-Kalau naskah pertamanya gagal, pakai **Retry**, pilih agent lain, atau hapus episodenya.
+Kalau agent hanya menjawab clue-nya tanpa membuat folder episode, klik **Make the episode** di bawah jawabannya. Kalau naskah pertamanya gagal, pakai **Retry**, pilih agent lain, atau hapus episodenya.
 
 - **Category** (kanan atas, tanda #): satu kategori per episode, namanya bebas. Kategori yang sudah dipakai muncul sebagai pilihan. Tombolnya ada di bawah kolom pencarian; klik untuk melihat episode kategori itu saja. Tandanya disimpan di `metadata.json`.
 - **Archive** (di baris daftar saat pointer di atasnya, atau di kanan atas): episode hilang dari daftar, foldernya tidak dipindah. Yang diarsipkan terlihat lewat tombol arsip di bawah daftar, dan bisa dikembalikan dari sana. Tandanya disimpan di `metadata.json`.

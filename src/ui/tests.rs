@@ -1010,3 +1010,32 @@ fn a_workspace_has_its_own_episodes(cx: &mut TestAppContext) {
     assert_eq!(studio.read_with(cx, |s, _| (s.root.clone(), s.episodes.len())), (Some(main), 3));
     assert_eq!(studio.read_with(cx, |s, _| s.settings.workspaces.clone()), [ws]);
 }
+
+#[gpui::test]
+fn an_agent_that_only_answers_the_clue_is_told_to_make_the_episode(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let idle = |s: &Studio| s.agents.get("28_").is_some_and(|l| !l.session.busy);
+    let allow = |cx: &mut VisualTestContext| {
+        wait(cx, &studio, |s| s.agents.get("28_").is_some_and(|l| !l.session.asks.is_empty()));
+        click(cx, "allow");
+        wait(cx, &studio, idle);
+    };
+    click(cx, "new");
+    cx.simulate_input("wilayah");
+    click(cx, "do-create");
+    allow(cx);
+    // it ended well, and there is no folder
+    click(cx, "make-episode");
+    allow(cx);
+    let task = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.agents["28_"].session.asked.last().unwrap().clone());
+    let whole = task(cx);
+    assert!(whole.0 == "wilayah" && whole.1.starts_with("Make a new episode from this clue: \"wilayah\"") && whole.1.contains("28_short_name"));
+
+    // Studio 0.0.1 had written down the clue alone
+    studio.update_in(cx, |s, window, cx| {
+        s.agents.get_mut("28_").unwrap().session.asked.iter_mut().for_each(|a| a.1 = a.0.clone());
+        s.retry(Some(studio::agent::by_id("claude")), window, cx);
+    });
+    assert_eq!(task(cx), whole);
+}
