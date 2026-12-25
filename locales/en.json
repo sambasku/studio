@@ -204,6 +204,7 @@
   "needs.collapse": "Collapse all",
   "needs.done": "Done",
   "needs.expand": "Expand all",
+  "needs.hint": "Drop a file on an item to link it",
   "needs.linked": "Linked",
   "needs.lost": "File missing",
   "needs.lost.tip": "The linked file is no longer in the episode. Drop it here again.",

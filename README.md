@@ -54,7 +54,7 @@ Riwayatnya seperti daftar commit di GitHub. Isinya diambil dari `notes.md`, bagi
 
 - **Seret** file ke halaman, ke satu baris kebutuhan, atau ke episode di sidebar. **Tempel** dengan ⌘V.
 - File disalin ke `videos/NN/input/`. File asalnya tidak dipindah, file lama tidak ditimpa, dan yang dibuang masuk ke Trash.
-- File yang dilepas di baris kebutuhan langsung terhubung. Tautannya ditulis di `requirement.md`, jadi agent juga membacanya:
+- File yang dilepas di baris kebutuhan langsung terhubung. File yang sudah ada di Screens juga bisa diseret ke barisnya, tanpa disalin ulang. Tautannya ditulis di `requirement.md`, jadi agent juga membacanya:
 
   ```
   - [x] **1. Beranda** (wajib, beat 2): chip terlihat jelas. Berkas: `input/01_beranda.png`.

@@ -431,6 +431,24 @@ fn a_sound_plays_pauses_and_jumps(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_already_there_is_linked_by_dragging_it(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let input = b.ep("27_acara").join("input");
+    fs::write(input.join("a.png"), "x").unwrap();
+    let (studio, cx) = b.open(cx);
+    let (from, to) = (at(cx, "tile-a.png"), at(cx, "need-0"));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from + point(px(12.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    let need = studio.read_with(cx, |s, _| s.current().unwrap().needs[0].clone());
+    assert!(need.done && need.links[0].file.is_some());
+    let list = fs::read_to_string(b.ep("27_acara").join("requirement.md")).unwrap();
+    assert!(list.contains("- [x] **1. Beranda Kamus**") && list.contains("Berkas: `input/a.png`"));
+    assert_eq!(fs::read_dir(input).unwrap().count(), 1, "nothing is copied twice");
+}
+
+#[gpui::test]
 fn screens_and_videos_open_in_the_window(cx: &mut TestAppContext) {
     let b = Bench::new();
     for name in ["a.png", "b.mp4"] {

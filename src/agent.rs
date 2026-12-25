@@ -137,8 +137,8 @@ pub fn write_prompt(ep: &Episode) -> String {
 pub fn produce_prompt(ep: &Episode) -> String {
     let id = &ep.id;
     format!(
-        "Produce episode {id} until its QA passes. {RULES} Then read videos/{id}/narasi.md and requirement.md. Its audio \
-         and screens are already in videos/{id}/input. Write targets.json and the scenes in work/scripts/render_video.py, \
+        "Produce episode {id} until its QA passes. {RULES} Then read videos/{id}/narasi.md and requirement.md, where \
+         \"Berkas:\" names the file in videos/{id}/input that answers an item. The audio is there too. Write targets.json and the scenes in work/scripts/render_video.py, \
          check them, render, assemble and caption. {RETRO}"
     )
 }

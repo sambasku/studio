@@ -441,6 +441,10 @@ impl Studio {
                     }),
             )
             .when(ep.needs.is_empty(), |d| d.child(note(tr("needs.none"))))
+            // until it has been done once
+            .when(!ep.needs.is_empty() && ep.needs.iter().all(|n| n.links.is_empty()), |d| {
+                d.child(div().flex().items_center().gap(px(6.)).child(icon("link", 11., DIM)).child(note(tr("needs.hint"))))
+            })
             .child(div().mx(px(-8.)).flex().flex_col().children(rows))
     }
 
