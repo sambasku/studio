@@ -20,6 +20,7 @@ pub mod stream;
 pub mod system;
 pub mod text;
 pub mod tools;
+pub mod update;
 
 use std::path::Path;
 use std::{fs, io};

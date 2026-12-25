@@ -13,6 +13,7 @@ mod sync;
 mod tests;
 mod theme;
 mod trouble;
+mod updates;
 mod video;
 #[cfg(target_os = "macos")]
 mod video_mac;
@@ -26,6 +27,7 @@ use agent_page::{Live, Task};
 use script_page::{Doc, Opened};
 use library_page::Shelf;
 use settings_page::Prefs;
+use updates::Update;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -172,6 +174,9 @@ pub struct Studio {
     agent_program: Option<PathBuf>,
     /// ids of the agents on this computer
     installed: HashSet<&'static str>,
+    /// what a person opens to start this app, as it was when it started
+    app: Option<PathBuf>,
+    update: Update,
     /// what a production needs on this Mac; empty until it has been checked
     tools: Vec<tools::Check>,
     /// what all episodes share
@@ -321,6 +326,7 @@ pub fn run() {
                 s.watch_stalls(cx);
                 s.open_at(&args, window, cx);
                 s.first_look(cx);
+                s.watch_updates(cx);
             });
             let weak = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -401,6 +407,8 @@ impl Studio {
             syncing: None,
             send: None,
             prefs: None,
+            app: studio::update::this_app(),
+            update: Update::default(),
             tools: vec![],
             shelf: Shelf::default(),
             agents: HashMap::new(),
@@ -494,7 +502,7 @@ impl Studio {
                     pause = if pictures { video::PICTURE } else { SPIN };
                     let sound = s.player.as_ref().is_some_and(|p| !p.paused);
                     let video = pictures || s.video.as_ref().is_some_and(|v| v.playing());
-                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.agent_busy();
+                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.agent_busy() || matches!(s.update, Update::Loading(..));
                     cx.notify();
                     s.drawing
                 });

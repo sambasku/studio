@@ -21,6 +21,14 @@ Aplikasinya belum ditandatangani lewat Apple atau Microsoft, jadi sistem bertany
 - **macOS:** buka aplikasinya, tutup peringatannya, lalu System Settings > Privacy & Security > Open Anyway.
 - **Windows:** More info > Run anyway.
 
+### Pembaruan
+
+Studio menanyakan versi baru ke GitHub Releases saat dibuka dan tiap 6 jam. Kalau ada, tombol **Update** muncul di bawah daftar episode dan di Settings > Version. Tombol itu mengunduh file untuk sistemmu, mencocokkan SHA-256-nya dengan yang tercatat di GitHub, lalu menukar aplikasinya. Pekerjaanmu tidak terganggu; versi baru terbuka setelah kamu menekan **Restart**. Kalau gagal di tengah jalan, versi lama tetap dipakai.
+
+- Di macOS, aplikasinya harus sudah dipindahkan ke Applications.
+- Versi 0.0.1 belum punya tombol ini, jadi versi berikutnya masih diunduh sendiri.
+- Versi dev tidak mengganti dirinya; tombolnya membuka halaman rilis.
+
 Untuk memproduksi video, komputernya juga butuh Git, ffmpeg, Python, dan satu agent (bawaannya Claude Code). Halaman Settings menunjukkan mana yang belum ada. Di Windows dan Linux, ffmpeg juga dipakai untuk memutar suara dan video.
 
 Studio tidak meng-clone repo. Clone sendiri, lalu pilih foldernya di Settings:
@@ -220,6 +228,7 @@ git tag v0.2.0 && git push origin v0.2.0
 | `src/history.rs`, `git.rs` | riwayat perbaikan, pull dan push |
 | `src/pipeline.rs`, `job.rs`, `tools.rs` | langkah produksi, prosesnya, dan alat yang dibutuhkan |
 | `src/media.rs`, `stream.rs`, `pasteboard.rs` | pratinjau, pemutar macOS, pemutar lewat ffmpeg, clipboard |
+| `src/update.rs` | cek rilis baru, unduh, dan tukar aplikasinya |
 | `src/system.rs` | beda macOS, Windows, dan Linux; unduhan dan dev |
 | `src/report.rs`, `chime.rs` | log, trace, laporan masalah; suara pendek |
 | `src/settings.rs`, `text.rs` | setting dan teks tampilan |

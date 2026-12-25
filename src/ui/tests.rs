@@ -687,3 +687,36 @@ fn the_mobile_app_is_found_beside_the_content_or_chosen(cx: &mut TestAppContext)
     studio.update_in(cx, |s, window, cx| s.use_mobile(app.clone(), window, cx));
     assert_eq!(Settings::load(b.root().join("settings.json")).mobile, Some(app));
 }
+
+#[gpui::test]
+fn a_new_version_shows_a_button_until_it_is_installed(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    assert!(cx.debug_bounds("update").is_none(), "nothing to do, nothing to see");
+    let files = ["macos.zip", "windows-x86_64.zip", "linux-x86_64.tar.gz", "linux-aarch64.tar.gz"].map(|end| {
+        let name = format!("SambasKu-Studio-9.9.9-{end}");
+        let url = format!("https://github.com/sambasku/studio/releases/download/v9.9.9/{name}");
+        serde_json::json!({ "name": name, "size": 100, "digest": format!("sha256:{}", "0".repeat(64)), "browser_download_url": url })
+    });
+    let release = studio::update::read(&serde_json::json!({ "tag_name": "v9.9.9", "assets": files })).unwrap();
+    studio.update(cx, |s, cx| {
+        s.update = Update::New(release);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // a build of our own never replaces itself
+    click(cx, "update");
+    assert_eq!(cx.opened_url().as_deref(), Some(studio::update::PAGE));
+    studio.update(cx, |s, cx| {
+        assert!(matches!(s.update, Update::New(_)));
+        s.update = Update::Installed("9.9.9".into());
+        s.syncing = Some((sync::Way::Pull, Instant::now()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "update");
+    studio.read_with(cx, |s, _| assert!(s.notice.as_ref().unwrap().bad, "not while something is running"));
+    cx.simulate_keystrokes("secondary-,");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("update-here").is_some() && cx.debug_bounds("check-update").is_none());
+}

@@ -309,6 +309,7 @@ impl Studio {
             .map(|d| if self.root.is_some() { d.child(repo).child(mobile) } else { d.child(get) })
             .child(agent)
             .when(self.root.is_some(), |d| d.child(self.tools_field(p, cx)))
+            .child(self.update_field(cx))
             .children(self.help_fields(cx))
     }
 }
