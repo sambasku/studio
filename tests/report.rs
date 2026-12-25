@@ -13,7 +13,7 @@ fn a_problem_is_written_down_without_private_things() {
     assert_eq!(fs::read_to_string(dir.join("crash.txt")).unwrap(), "", "it is told once");
     // nothing failed yet in this run, so the mail is about the last one
     let mail = report::mail("What did you do?");
-    assert!(mail.starts_with("mailto:mail@sambasku.com?subject=SambasKu%20Studio%20") && mail.contains("old%20trouble"), "{mail}");
+    assert!(mail.starts_with("mailto:mail@sambasku.com?subject=SambasKu%20Studio%20Dev%20") && mail.contains("old%20trouble"), "{mail}");
     assert!(mail.contains("frame%20one"));
 
     let home = system::home();

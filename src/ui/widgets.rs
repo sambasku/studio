@@ -3,6 +3,7 @@ use super::motion::pop;
 use super::theme::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::text::TextViewStyle;
 use gpui_component::tooltip::Tooltip;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -199,3 +200,14 @@ pub trait OneLine: Styled + Sized {
     }
 }
 impl OneLine for Div {}
+
+/// How Markdown looks. Its headings do not wrap, so they stay small enough for one line.
+pub fn reading(gap: f32) -> TextViewStyle {
+    TextViewStyle { is_dark: true, paragraph_gap: rems(gap), ..Default::default() }.heading_font_size(|level, _| {
+        px(match level {
+            1 => 16.,
+            2 => 14.5,
+            _ => 13.,
+        })
+    })
+}

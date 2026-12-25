@@ -115,7 +115,14 @@ impl Video {
                     used.borrow_mut().extend(shown.replace(Some(new)));
                 }
                 let now = shown.borrow().clone();
-                div().size_full().children(now.map(|p| img(p).size_full().object_fit(ObjectFit::Contain))).into_any_element()
+                // not `img`: that one grows past its place when the place is wider than the picture
+                let draw = move |b, _: (), window: &mut Window, _: &mut App| {
+                    if let Some(p) = now {
+                        let b = ObjectFit::Contain.get_bounds(b, p.size(0));
+                        let _ = window.paint_image(b, Corners::default(), p, 0, false);
+                    }
+                };
+                canvas(|_, _, _| (), draw).size_full().into_any_element()
             }
         }
     }

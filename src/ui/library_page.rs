@@ -2,7 +2,7 @@
 use super::theme::*;
 use super::widgets::*;
 use super::*;
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::text::TextView;
 use studio::library::{self, Character, Guide, Library, Song};
 use studio::text::{fill, tr};
 
@@ -175,7 +175,6 @@ impl Studio {
 
     fn reader(&self, guide: &Guide, text: SharedString, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let path = guide.path.clone();
-        let style = TextViewStyle { is_dark: true, paragraph_gap: rems(0.6), ..Default::default() };
         let id = SharedString::from(format!("guide-{}", guide.name));
         div()
             .size_full()
@@ -200,7 +199,7 @@ impl Studio {
             )
             .child(
                 div().flex_1().min_h_0().px(px(20.)).pb(px(8.)).text_size(px(12.5)).line_height(px(19.)).child(
-                    TextView::markdown(id, text, window, cx).style(style).selectable(true).scrollable(true),
+                    TextView::markdown(id, text, window, cx).style(reading(0.6)).selectable(true).scrollable(true),
                 ),
             )
     }
@@ -353,7 +352,8 @@ fn character_tile(c: &Character) -> impl IntoElement + use<> {
         .rounded(px(8.))
         .bg(rgb(SIDE))
         .hover(|s| s.bg(rgb(RAISED)))
-        .child(div().size(px(38.)).children(c.picture.clone().map(|p| img(p).size_full().object_fit(ObjectFit::Contain))))
+        // only the height: with a width too, gpui keeps the shape of the picture by making it taller
+        .child(div().h(px(40.)).children(c.picture.clone().map(|p| img(p).h(px(40.)))))
         .child(div().text_size(px(11.)).text_color(rgb(DIM)).child(c.name.clone()))
         .click(move |_, _, cx| cx.open_with_system(&dir))
 }

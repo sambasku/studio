@@ -25,6 +25,10 @@ impl Studio {
         }
         self.close_dialogs();
         self.check_tools(cx);
+        // right after the start the folder was not compared with git yet
+        if let Some(root) = self.root.as_ref().filter(|_| self.remote.is_empty()) {
+            self.remote = git::remote(root).unwrap_or_default();
+        }
         let shown = if self.root.is_some() { self.remote.clone() } else { git::CONTENT.to_string() };
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(git::CONTENT).default_value(shown));
         let sub = cx.subscribe_in(&address, window, |s, _, e: &InputEvent, window, cx| match e {
@@ -271,7 +275,7 @@ impl Studio {
                 }),
             ),
             (None, true) => button("save-address", if p.checking { tr("settings.checking") } else { tr("settings.save") }, Some("check"), Look::Plain)
-                .click_if(!p.checking && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx))),
+                .click_if(!p.checking && !typed.is_empty() && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx))),
         };
         let repo = field("branch", tr("settings.repo"), tr("settings.repo.tip"))
             .child(

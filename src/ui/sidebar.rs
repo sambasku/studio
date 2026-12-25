@@ -36,7 +36,9 @@ impl Studio {
                             .items_center()
                             .gap(px(6.))
                             .child(img(self.logo.clone()).w(px(104.)).h(px(30.)).flex_none())
-                            .child(div().flex_1().mt(px(-2.)).font_family(TITLE).text_size(px(14.)).text_color(rgb(YELLOW)).child("Studio"))
+                            .child(div().flex_1().mt(px(-2.)).font_family(TITLE).text_size(px(14.)).text_color(rgb(YELLOW)).flex().items_center().gap(px(6.)).child("Studio").when(studio::system::DEV, |d| {
+                                d.child(div().font_family(letters()).child(chip("Dev")))
+                            }))
                             .child(
                                 icon_button("new", "plus", tr("sidebar.new"))
                                     .click(cx.listener(|s, _, window, cx| s.start_create(window, cx))),

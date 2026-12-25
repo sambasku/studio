@@ -85,7 +85,7 @@ pub fn start(dir: &Path) -> std::io::Result<()> {
     let _ = log::set_logger(&Logger).map(|()| log::set_max_level(level));
     catch_panics();
     catch_signals();
-    log::info!("---- SambasKu Studio {VERSION} on {}", system::describe());
+    log::info!("---- {} {VERSION} on {}", system::NAME, system::describe());
     if let Some(b) = before_this() {
         log::warn!("the run before this one stopped: {}", b.lines().next().unwrap_or_default());
     }
@@ -281,7 +281,7 @@ pub fn problem(what: &str, trace: &str) {
 
 /// Everything we need to look into a problem. `facts` are the ones only the window knows.
 pub fn full(facts: &[(&str, String)]) -> String {
-    let mut out = format!("SambasKu Studio {VERSION}\nsystem: {}\ntime: {}\n", system::describe(), clock());
+    let mut out = format!("{} {VERSION}\nsystem: {}\ntime: {}\n", system::NAME, system::describe(), clock());
     for (name, value) in facts {
         let _ = writeln!(out, "{name}: {}", clean(value));
     }
@@ -323,7 +323,7 @@ pub fn mail(asks: &str) -> String {
         (None, None) => (String::new(), String::new(), String::new()),
     };
     let first: String = what.chars().take(90).collect();
-    let subject = format!("SambasKu Studio {}: {first}", env!("CARGO_PKG_VERSION"));
+    let subject = format!("{} {}: {first}", system::NAME, env!("CARGO_PKG_VERSION"));
     let head = format!("mailto:{MAIL}?subject={}&body=", encode(subject.trim_end_matches([':', ' '])));
     let body = |trace: &[&str]| {
         let mut text = format!("{asks}\n\n\n--\n");
@@ -332,7 +332,7 @@ pub fn mail(asks: &str) -> String {
                 let _ = writeln!(text, "{}", part.trim_end());
             }
         }
-        let _ = write!(text, "Studio {VERSION}\n{}\n", system::describe());
+        let _ = write!(text, "{} {VERSION}\n{}\n", system::NAME, system::describe());
         encode(&text)
     };
     let lines: Vec<&str> = trace.lines().collect();

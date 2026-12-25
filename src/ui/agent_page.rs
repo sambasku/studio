@@ -2,7 +2,7 @@
 use super::theme::*;
 use super::widgets::*;
 use super::*;
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::text::TextView;
 use studio::agent::{Ask, Item, Mark, Mode, Session, Sort, Tool, Work};
 use studio::chime::Shape;
 use studio::library;
@@ -436,11 +436,10 @@ impl Studio {
             }
             Item::Said(text) if text.trim().is_empty() => div().into_any_element(),
             Item::Said(text) => {
-                let style = TextViewStyle { is_dark: true, paragraph_gap: rems(0.5), ..Default::default() };
                 let id = SharedString::from(format!("said-{}-{i}", live.turn));
                 row()
                     .child(lead("spark", YELLOW))
-                    .child(body(12.5, TEXT).child(TextView::markdown(id, text.clone(), window, cx).style(style).selectable(true)))
+                    .child(body(12.5, TEXT).child(TextView::markdown(id, text.clone(), window, cx).style(reading(0.5)).selectable(true)))
                     .into_any_element()
             }
             Item::Used(tool) => self.tool_row(i, tool, live.open.contains(&i), cx).into_any_element(),

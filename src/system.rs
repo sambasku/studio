@@ -9,7 +9,22 @@ use std::{env, fs};
 pub const MAC: bool = cfg!(target_os = "macos");
 pub const WINDOWS: bool = cfg!(target_os = "windows");
 
-const NAME: &str = if cfg!(any(target_os = "macos", target_os = "windows")) { "SambasKu Studio" } else { "sambasku-studio" };
+/// A build of our own. It has another name, icon and folders than the release people download, so that both can be
+/// installed and open at the same time. $STUDIO_RELEASE makes a release, see build.rs.
+pub const DEV: bool = !cfg!(flavor_release);
+pub const NAME: &str = if DEV { "SambasKu Studio Dev" } else { "SambasKu Studio" };
+pub const ID: &str = if DEV { "com.sambasku.studio.dev" } else { "com.sambasku.studio" };
+
+/// The folders of this app are called this.
+const FOLDER: &str = folder(DEV);
+const fn folder(dev: bool) -> &'static str {
+    match (cfg!(any(target_os = "macos", target_os = "windows")), dev) {
+        (true, false) => "SambasKu Studio",
+        (true, true) => "SambasKu Studio Dev",
+        (false, false) => "sambasku-studio",
+        (false, true) => "sambasku-studio-dev",
+    }
+}
 
 pub fn home() -> PathBuf {
     env::home_dir().unwrap_or_default()
@@ -27,22 +42,51 @@ pub fn tidy(path: &Path) -> String {
 /// The folder $name points to, else one inside the home folder.
 fn place(name: &str, usual: &str) -> PathBuf {
     let set = env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    set.unwrap_or_else(|| home().join(usual)).join(NAME)
+    set.unwrap_or_else(|| home().join(usual)).join(FOLDER)
 }
 
 /// Settings and agent sessions.
 pub fn data() -> PathBuf {
     match env::consts::OS {
-        "macos" => home().join("Library/Application Support").join(NAME),
+        "macos" => home().join("Library/Application Support").join(FOLDER),
         "windows" => place("APPDATA", "AppData/Roaming"),
         _ => place("XDG_CONFIG_HOME", ".config"),
     }
 }
 
+/// The first time our own build opens, it begins with the settings and sessions of the release, as a copy.
+pub fn begin_like_the_release() {
+    if DEV {
+        begin_like(&data().with_file_name(folder(false)), &data());
+    }
+}
+
+/// Copy the folder of the release once, as long as there is none of our own.
+pub fn begin_like(release: &Path, own: &Path) {
+    if !own.exists() && release.is_dir() {
+        match copy_folder(release, own) {
+            Ok(()) => log::info!("settings and sessions copied from the release"),
+            Err(e) => log::warn!("the settings of the release were not copied: {e}"),
+        }
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for f in fs::read_dir(from)? {
+        let f = f?;
+        match f.file_type()? {
+            t if t.is_dir() => copy_folder(&f.path(), &to.join(f.file_name()))?,
+            _ => drop(fs::copy(f.path(), to.join(f.file_name()))?),
+        }
+    }
+    Ok(())
+}
+
 /// Preview pictures; they can be made again.
 pub fn cache() -> PathBuf {
     match env::consts::OS {
-        "macos" => home().join("Library/Caches/sambasku-studio"),
+        "macos" => home().join("Library/Caches").join(FOLDER),
         "windows" => place("LOCALAPPDATA", "AppData/Local").join("cache"),
         _ => place("XDG_CACHE_HOME", ".cache"),
     }
@@ -50,7 +94,7 @@ pub fn cache() -> PathBuf {
 
 pub fn logs() -> PathBuf {
     match env::consts::OS {
-        "macos" => home().join("Library/Logs").join(NAME),
+        "macos" => home().join("Library/Logs").join(FOLDER),
         "windows" => place("LOCALAPPDATA", "AppData/Local").join("logs"),
         _ => place("XDG_STATE_HOME", ".local/state").join("logs"),
     }

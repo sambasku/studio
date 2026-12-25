@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use studio::episode::{self, Episode, Place, Stage};
 use studio::pipeline::{self, State, Step};
 use studio::text::tr;
-use studio::{assets, job, needs};
+use studio::{assets, job, needs, system};
 
 const NEEDS: &str = "# Requirement\n\n- [ ] **1. Tab Eksplorasi, ubin \"Acara\"** (wajib, beat 2): ubin terlihat jelas.\n\
 - [x] **2. Halaman \"Acara\"** (wajib, beat 2 dan 5): gulir `pelan`.\n- [ ] **6. Usulan acara** (opsional, beat 9): boleh kosong.\n\
@@ -475,4 +475,25 @@ fn the_library_knows_guides_characters_and_songs() {
     assert!(file.exists() && given.len() == 2 && given[0] != given[1], "copies, and none over another");
     assert!(given[0].starts_with(t.path().join("work/inbox")));
     assert_eq!(fs::read_to_string(t.path().join("work/inbox/.gitignore")).unwrap(), "*\n");
+}
+
+#[test]
+fn our_own_build_begins_with_a_copy_and_never_touches_the_release() {
+    let t = tempfile::tempdir().unwrap();
+    let (release, own) = (t.path().join("SambasKu Studio"), t.path().join("SambasKu Studio Dev"));
+    system::begin_like(&release, &own);
+    assert!(!own.exists(), "nothing to copy yet");
+    fs::create_dir_all(release.join("sessions")).unwrap();
+    fs::write(release.join("settings.json"), "release").unwrap();
+    fs::write(release.join("sessions/27.json"), "session").unwrap();
+    system::begin_like(&release, &own);
+    assert_eq!(fs::read_to_string(own.join("sessions/27.json")).unwrap(), "session");
+    fs::write(own.join("settings.json"), "dev").unwrap();
+    system::begin_like(&release, &own);
+    assert_eq!(fs::read_to_string(own.join("settings.json")).unwrap(), "dev", "copied only once");
+    assert_eq!(fs::read_to_string(release.join("settings.json")).unwrap(), "release");
+    // each has its own folder for everything it writes
+    for own in [system::data(), system::cache(), system::logs()] {
+        assert!(own.components().any(|c| c.as_os_str().to_string_lossy().to_lowercase().ends_with("dev")), "{own:?}");
+    }
 }

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Build the app for the system this runs on and pack it into dist/.
-#   macOS    a zip with SambasKu Studio.app
+#   macOS    a zip with SambasKu Studio.app, for Apple Silicon and Intel
 #   Windows  a zip with SambasKu Studio.exe
 #   Linux    a tar.gz with the program and install.sh, which puts it into the menu
 set -e
 cd "$(dirname "$0")/.."
+export STUDIO_RELEASE=1
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 name="SambasKu-Studio-$version"
 rm -rf dist && mkdir dist
 case "$(uname -s)" in
   Darwin)
     ./build-app.sh "dist/SambasKu Studio.app"
-    ditto -c -k --keepParent "dist/SambasKu Studio.app" "dist/$name-macos-$(uname -m).zip"
+    ditto -c -k --keepParent "dist/SambasKu Studio.app" "dist/$name-macos.zip"
     rm -r "dist/SambasKu Studio.app"
     ;;
   Linux)

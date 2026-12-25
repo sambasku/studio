@@ -236,13 +236,16 @@ pub fn run() {
     if let Err(e) = report::start(&own.unwrap_or_else(system::logs)) {
         eprintln!("no log: {e}");
     }
+    if std::env::var_os("SAMBASKU_SETTINGS").is_none() {
+        system::begin_like_the_release();
+    }
     Application::new().with_assets(Icons).run(|cx: &mut App| {
         gpui_component::init(cx);
         theme::setup(cx);
         bind_keys(cx);
         cx.set_menus(vec![
             Menu {
-                name: "SambasKu Studio".into(),
+                name: system::NAME.into(),
                 items: vec![
                     MenuItem::action(tr("menu.settings"), OpenSettings),
                     MenuItem::separator(),
@@ -287,14 +290,17 @@ pub fn run() {
                 items: vec![MenuItem::action(tr("menu.pull"), Pull), MenuItem::action(tr("menu.push"), Push)],
             },
         ]);
+        // room for a taskbar on a small screen
+        let screen = cx.primary_display().map_or(size(px(1440.), px(900.)), |d| d.bounds().size);
+        let whole = size(px(1080.).min(screen.width * 0.94), px(720.).min(screen.height * 0.86));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1080.), px(720.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, whole, cx))),
             window_min_size: Some(size(px(860.), px(520.))),
             // Windows and Linux get our own bar, see `title_bar`
             window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("com.sambasku.studio".into()),
+            app_id: Some(system::ID.into()),
             titlebar: Some(TitlebarOptions {
-                title: Some("SambasKu Studio".into()),
+                title: Some(system::NAME.into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
@@ -698,7 +704,7 @@ impl Studio {
     }
 
     fn notice(&mut self, n: Notice, cx: &mut Context<Self>) {
-        let time = Duration::from_secs(if n.bad { 14 } else { 5 });
+        let time = Duration::from_secs(if n.report { 60 } else if n.bad { 14 } else { 5 });
         self.notice = Some(n);
         self.notice_count += 1;
         let mine = self.notice_count;
@@ -1404,7 +1410,7 @@ impl Studio {
                 window.remove_window()
             }
         });
-        TitleBar::new().on_close_window(close).child(note("SambasKu Studio"))
+        TitleBar::new().on_close_window(close).child(note(system::NAME))
     }
 
     fn above_footer(&self) -> Div {
