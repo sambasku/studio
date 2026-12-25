@@ -101,7 +101,7 @@ macro_rules! icons {
     };
 }
 icons!(
-    "alert", "bolt", "book", "branch", "calendar", "captions", "check", "clapper", "clock", "close", "cog", "commit",
+    "alert", "archive", "bolt", "book", "branch", "calendar", "captions", "check", "clapper", "clock", "close", "cog", "commit",
     "copy", "down", "download", "film", "folder", "full", "hash", "home", "image", "layers", "left", "link",
     "list", "mail", "mic", "music", "paste", "pause", "pencil", "people", "phone", "play", "plus", "redo", "right",
     "scissors", "script", "search", "sent", "spark", "speaker", "spin", "stop", "target", "terminal", "thought", "trash",

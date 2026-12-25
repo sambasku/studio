@@ -71,6 +71,11 @@ Klik **+** (⌘N), tulis satu clue, lalu Create. Claude yang memilih nama folder
 
 ![Episode baru](docs/new-episode.jpg)
 
+Kalau naskah pertamanya gagal, pakai **Retry**, pilih agent lain, atau hapus episodenya.
+
+- **Archive** (di baris daftar saat pointer di atasnya, atau di kanan atas): episode hilang dari daftar, foldernya tidak dipindah. Yang diarsipkan terlihat lewat tombol arsip di bawah daftar, dan bisa dikembalikan dari sana. Tandanya disimpan di `metadata.json`.
+- **Delete** (kanan atas): setelah kamu setuju, folder episode dan sesi agent-nya pindah ke Trash atau Recycle Bin, jadi masih bisa dikembalikan.
+
 Setiap episode punya sesi sendiri. Claude diberi tahu episode mana yang dibahas dan diminta hanya mengubah folder itu; perubahan di `engine/` atau episode lain harus ditanyakan dulu.
 
 ## Halaman

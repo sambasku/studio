@@ -88,6 +88,8 @@ pub struct Episode {
     pub dir: PathBuf,
     pub stage: Stage,
     pub published: bool,
+    /// out of sight in the list
+    pub archived: bool,
     pub audio: Vec<Audio>,
     pub screens: Vec<Media>,
     pub needs: Vec<Need>,
@@ -157,6 +159,7 @@ impl Episode {
             dir: root.join("videos").join(id),
             stage: Stage::Script,
             published: false,
+            archived: false,
             audio: vec![],
             screens: vec![],
             needs: vec![],
@@ -204,8 +207,8 @@ pub fn load(dir: &Path) -> Option<Episode> {
     let music = field(&script, "backsound")
         .and_then(|v| v.split_whitespace().next().map(str::to_string))
         .filter(|v| v.ends_with(".mp3"));
-    let published = serde_json::from_str::<serde_json::Value>(&read("metadata.json"))
-        .is_ok_and(|v| v["status"] == serde_json::Value::Bool(true));
+    let meta: serde_json::Value = serde_json::from_str(&read("metadata.json")).unwrap_or_default();
+    let (published, archived) = (meta["status"] == true, meta["archived"] == true);
 
     let audio = list_audio(&dir.join("input"));
     let screens: Vec<Media> =
@@ -243,7 +246,7 @@ pub fn load(dir: &Path) -> Option<Episode> {
     let about = value("fitur");
     let dir = dir.into();
     Some(Episode {
-        id, number, title, dir, stage, published, audio, screens, needs, video, cover, music, about, cast, date, seconds,
+        id, number, title, dir, stage, published, archived, audio, screens, needs, video, cover, music, about, cast, date, seconds,
     })
 }
 
@@ -371,16 +374,32 @@ pub fn sentence(slug: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// Mark an episode as uploaded or not, keeping whatever else metadata.json holds.
+/// Mark an episode as uploaded or not.
 pub fn set_published(dir: &Path, value: bool) -> std::io::Result<()> {
+    set_meta(dir, |data| drop(data.insert("status".into(), value.into())))
+}
+
+/// Put an episode out of sight or back. Nothing else about it changes.
+pub fn set_archived(dir: &Path, value: bool) -> std::io::Result<()> {
+    set_meta(dir, |data| match value {
+        true => drop(data.insert("archived".into(), true.into())),
+        false => drop(data.remove("archived")),
+    })
+}
+
+/// Change metadata.json, keeping whatever else it holds.
+fn set_meta(dir: &Path, change: impl Fn(&mut serde_json::Map<String, serde_json::Value>)) -> std::io::Result<()> {
     let path = dir.join("metadata.json");
     let mut data = match fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(e) => return Err(e),
     };
-    data.insert("status".into(), value.into());
+    change(&mut data);
     // one line with a space after the colon, the way new_episode.py writes it
-    let body = if data.len() == 1 { format!("{{\"status\": {value}}}") } else { serde_json::to_string_pretty(&data)? };
+    let body = match (data.len(), &data.get("status")) {
+        (1, Some(status)) => format!("{{\"status\": {status}}}"),
+        _ => serde_json::to_string_pretty(&data)?,
+    };
     crate::write_atomic(&path, (body + "\n").as_bytes())
 }

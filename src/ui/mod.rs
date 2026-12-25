@@ -8,6 +8,7 @@ mod overview_page;
 mod production_page;
 mod script_page;
 mod settings_page;
+mod shelving;
 mod sidebar;
 mod sync;
 #[cfg(test)]
@@ -188,6 +189,12 @@ pub struct Studio {
     /// what each agent offers, by its id, as far as it was asked
     menus: HashMap<&'static str, studio::models::Menu>,
     choosing: Option<Choosing>,
+    /// the episode that goes to the Trash when the person says so
+    deleting: Option<String>,
+    /// how; a test must not fill the real Trash
+    trash: fn(&Path) -> std::io::Result<()>,
+    /// the list shows the archived ones
+    archive: bool,
     /// a program that waits for the person to sign in
     signing: Option<(usize, job::Running)>,
     /// how many programs of the agent were started
@@ -421,6 +428,9 @@ impl Studio {
             agents: HashMap::new(),
             menus: HashMap::new(),
             choosing: None,
+            deleting: None,
+            trash: assets::trash,
+            archive: false,
             signing: None,
             turns: 0,
             composer,
@@ -458,9 +468,11 @@ impl Studio {
         self.episodes.clear();
         self.take(all, window, cx);
         // open on the newest episode that still needs work
-        let next = self.episodes.iter().find(|e| e.stage != Stage::Published).or(self.episodes.first());
+        let mut seen = self.episodes.iter().filter(|e| !e.archived);
+        let first = seen.clone().next().or(self.episodes.first());
+        let next = seen.find(|e| e.stage != Stage::Published).or(first);
         self.selected = next.map(|e| e.id.clone());
-        (self.only, self.rename, self.player) = (None, None, None);
+        (self.only, self.rename, self.player, self.archive) = (None, None, None, false);
         (self.git, self.remote) = (None, String::new());
         self.close_dialogs();
         self.results.clear();
@@ -481,6 +493,7 @@ impl Studio {
     /// Close whatever lies over the page. A dialog about to open calls this first.
     fn close_dialogs(&mut self) {
         (self.viewer, self.video, self.create, self.send) = (None, None, None, None);
+        (self.choosing, self.deleting) = (None, None);
         // on the first page the settings are the page
         if self.root.is_some() {
             self.prefs = None;
@@ -488,7 +501,8 @@ impl Studio {
     }
 
     fn dialog_open(&self) -> bool {
-        self.viewer.is_some() || self.create.is_some() || self.send.is_some() || self.prefs.is_some()
+        let small = self.create.is_some() || self.send.is_some() || self.choosing.is_some() || self.deleting.is_some();
+        small || self.viewer.is_some() || self.prefs.is_some()
     }
 
     /// Draw again and again while something moves. Not at the full rate of the screen: a render needs the processor.
@@ -637,7 +651,7 @@ impl Studio {
         let hit = |e: &&Episode| {
             e.title.to_lowercase().contains(&find) || e.id.to_lowercase().replace('_', " ").contains(&find.replace('_', " "))
         };
-        self.episodes.iter().filter(|e| self.only.is_none_or(|s| s == e.stage)).filter(hit).collect()
+        self.episodes.iter().filter(|e| e.archived == self.archive && self.only.is_none_or(|s| s == e.stage)).filter(hit).collect()
     }
 
     /// Returns false when unsaved edits keep the current episode open.
@@ -987,7 +1001,7 @@ impl Studio {
             self.player = None;
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        match assets::trash(path) {
+        match (self.trash)(path) {
             Ok(()) => {
                 let linked = |n: &&Need| n.links.iter().any(|l| l.ours && l.name == name);
                 for need in self.current().map(|e| e.needs.clone()).unwrap_or_default().iter().filter(linked) {
@@ -1090,7 +1104,7 @@ impl Studio {
         let draft = Episode::draft(root, &id, &clue);
         self.new_live(&id);
         self.episodes.insert(0, draft);
-        self.only = None;
+        (self.only, self.archive) = (None, false);
         self.search.update(cx, |i, cx| i.set_value("", window, cx));
         self.select(id, window, cx);
         self.episode_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -1287,7 +1301,7 @@ impl Studio {
     // ---------------------------------------------------------------- frame
 
     fn header(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let dir = ep.dir.clone();
+        let (dir, shelved, binned) = (ep.dir.clone(), ep.id.clone(), ep.id.clone());
         let missing = ep.needs.iter().filter(|n| n.required && !n.done).count();
         let stage = match ep.stage {
             Stage::Screens => studio::text::count("stage.screens.n", missing),
@@ -1338,7 +1352,14 @@ impl Studio {
                     ).child(
                         icon_button("open-folder", "folder", tr("episode.open_folder"))
                             .click(move |_, _, cx| cx.open_with_system(&dir)),
-                    )),
+                    ).child(
+                        icon_button("archive", if ep.archived { "upload" } else { "archive" }, tr(if ep.archived { "archive.back" } else { "archive.do" }))
+                            .click(cx.listener(move |s, _, window, cx| s.toggle_archived(&shelved, window, cx))),
+                    ))
+                    .child(
+                        icon_button("delete", "trash", tr("episode.delete"))
+                            .click(cx.listener(move |s, _, window, cx| s.ask_delete(binned.clone(), window, cx))),
+                    ),
             )
             .child(
                 div()
@@ -1467,6 +1488,8 @@ impl Render for Studio {
             Some(fade(self.create_dialog(c, cx), "create-in"))
         } else if let Some(s) = &self.send {
             Some(fade(self.send_dialog(s, cx), "send-in"))
+        } else if let Some(id) = &self.deleting {
+            self.delete_dialog(id, cx).map(|d| fade(d, "delete-in"))
         } else {
             self.prefs.as_ref().filter(|_| !first).map(|p| fade(self.settings_dialog(p, cx), "settings-fade"))
         };

@@ -502,6 +502,75 @@ fn the_agent_is_followed_and_answered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_archived_episode_is_out_of_sight_and_comes_back(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let listed = |cx: &mut VisualTestContext| studio.update(cx, |s, cx| s.visible(cx).iter().map(|e| e.id.clone()).collect::<Vec<_>>());
+    click(cx, "archive");
+    assert_eq!(selected(cx, &studio), "26_kata", "the next one is open");
+    assert_eq!(listed(cx), ["26_kata", "03_karya"]);
+    assert!(b.ep("27_acara").join("narasi.md").is_file(), "nothing moved");
+    let ep = episode::load(&b.ep("27_acara")).unwrap();
+    assert!(ep.archived && !ep.published);
+
+    // a new window does not open on it, and it still counts for the next number
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| s.open_root(Some(root), window, cx));
+    cx.run_until_parked();
+    assert_eq!(selected(cx, &studio), "26_kata");
+    click(cx, "archived");
+    assert_eq!(listed(cx), ["27_acara"]);
+    click(cx, "27_acara");
+    click(cx, "archive");
+    assert_eq!(listed(cx).len(), 3, "the empty archive is closed");
+    assert_eq!(fs::read_to_string(b.ep("27_acara").join("metadata.json")).unwrap(), "{\"status\": false}\n");
+}
+
+#[gpui::test]
+fn a_deleted_episode_goes_to_the_trash_with_its_session(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| s.trash = |p| if p.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) });
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents.get("27_acara").is_some_and(|l| !l.session.asks.is_empty()));
+    click(cx, "delete");
+    assert_eq!(notice(cx, &studio), tr("episode.busy"));
+    click(cx, "stop-agent");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    let log = studio.read_with(cx, |s, _| s.agents["27_acara"].log.file().to_path_buf());
+    assert!(log.is_file());
+
+    click(cx, "delete");
+    click(cx, "cancel-delete");
+    assert!(b.ep("27_acara").is_dir());
+    click(cx, "delete");
+    click(cx, "do-delete");
+    assert!(!b.ep("27_acara").exists() && !log.exists());
+    assert_eq!(selected(cx, &studio), "26_kata");
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| s.take(episode::load_all(&root), window, cx));
+    assert!(studio.read_with(cx, |s, _| s.episodes.len() == 2 && s.agents.is_empty()));
+}
+
+#[gpui::test]
+fn a_new_episode_that_failed_can_be_deleted(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    fs::write(b.root().join("stream"), "").unwrap();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| s.trash = |p| fs::remove_file(p));
+    click(cx, "new");
+    studio.update_in(cx, |s, window, cx| s.create.as_ref().unwrap().clue.update(cx, |i, cx| i.set_value("Coba", window, cx)));
+    cx.run_until_parked();
+    click(cx, "do-create");
+    wait(cx, &studio, |s| s.agents.get("28_").is_some_and(|l| !l.session.busy));
+    click(cx, "delete");
+    click(cx, "do-delete");
+    assert_eq!(selected(cx, &studio), "27_acara");
+    assert!(studio.read_with(cx, |s, _| s.episodes.len() == 3 && s.agents.is_empty()));
+}
+
+#[gpui::test]
 fn without_content_the_app_asks_for_the_folder(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open_first(None, cx);

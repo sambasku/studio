@@ -122,6 +122,21 @@
   "doc.theirs": "Use disk version",
   "doc.unsaved": "Not saved",
 
+  "archive.back": "Bring back from the archive",
+  "archive.do": "Archive: hide it from the list. The files stay where they are.",
+  "archive.leave": "Back to all other episodes",
+  "archive.off": "{title} is back in the list.",
+  "archive.on": "{title} is archived. The archive button under the list shows it.",
+  "archive.show": "Archived: {n}. Click to see only those.",
+
+  "delete.about": "The folder {id} goes to the Trash with everything in it ({files}, the script and the results), and so does its agent session. You can put it back from there. Git notices it as deleted with your next push.",
+  "delete.draft": "Nothing was written for it yet. Its agent session goes to the Trash.",
+  "delete.files": "{n} audio or screen file|{n} audio and screen files",
+  "delete.published": "This episode is published. Archive only hides it and keeps the files.",
+  "delete.title": "Delete this episode?",
+
+  "episode.busy": "Work on this episode is still running. Stop it first.",
+  "episode.delete": "Delete this episode",
   "episode.open_folder": "Open the episode folder",
 
   "error.bad_image": "the image cannot be read",

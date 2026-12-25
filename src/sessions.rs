@@ -27,6 +27,10 @@ impl Log {
         let _ = file.and_then(|mut f| writeln!(f, "{line}"));
     }
 
+    pub fn file(&self) -> &Path {
+        &self.0
+    }
+
     pub fn load(&self) -> Session {
         Session::replay(&fs::read_to_string(&self.0).unwrap_or_default())
     }

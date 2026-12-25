@@ -2,7 +2,7 @@
 use super::theme::*;
 use super::widgets::*;
 use super::*;
-use studio::text::tr;
+use studio::text::{fill, tr};
 
 impl Studio {
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -66,7 +66,7 @@ impl Studio {
     fn stage_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let chips = STAGES.iter().filter_map(|stage| {
             let stage = *stage;
-            let count = self.episodes.iter().filter(|e| e.stage == stage).count();
+            let count = self.episodes.iter().filter(|e| e.stage == stage && e.archived == self.archive).count();
             let on = self.only == Some(stage);
             (count > 0 || on).then(|| {
                 div()
@@ -90,6 +90,30 @@ impl Studio {
                     }))
             })
         });
+        let archived = self.episodes.iter().filter(|e| e.archived).count();
+        let shelf = (archived > 0).then(|| {
+            div()
+                .id("archived")
+                .debug_selector(|| "archived".into())
+                .h(px(22.))
+                .px(px(5.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .rounded(px(6.))
+                .text_size(px(11.))
+                .text_color(rgb(if self.archive { TEXT } else { DIM }))
+                .map(|d| if self.archive { d.bg(rgb(ACTIVE)) } else { d.hover(|s| s.bg(rgb(RAISED))) })
+                .tip(fill(if self.archive { "archive.leave" } else { "archive.show" }, &[("n", &archived.to_string())]))
+                .child(icon("archive", 12., DIM))
+                .child(archived.to_string())
+                .click(cx.listener(|s, _, _, cx| {
+                    (s.archive, s.only) = (!s.archive, None);
+                    s.episode_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }))
+        });
         div()
             .h(px(FOOTER))
             .px(px(8.))
@@ -100,6 +124,7 @@ impl Studio {
             .border_t_1()
             .border_color(rgb(LINE))
             .children(chips)
+            .children(shelf)
     }
 
     /// What all episodes share, above them.
@@ -149,6 +174,7 @@ impl Studio {
         div()
             .id(SharedString::from(ep.id.clone()))
             .debug_selector(|| ep.id.clone())
+            .group("episode")
             .flex()
             .flex_none()
             .items_center()
@@ -191,7 +217,21 @@ impl Studio {
             // it cannot go on without an answer
             .when(asks, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(ORANGE))))
             .child(
-                div().flex_none().text_size(px(11.)).text_color(rgb(DIM)).child(format!("{:02}", ep.number)),
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(rgb(DIM))
+                    .group_hover("episode", |s| s.invisible())
+                    .child(format!("{:02}", ep.number)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(1.))
+                    .top(px(1.))
+                    .invisible()
+                    .group_hover("episode", |s| s.visible())
+                    .child(self.row_button(ep, cx)),
             )
     }
 }
