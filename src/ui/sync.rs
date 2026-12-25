@@ -388,7 +388,7 @@ impl Studio {
                     ),
                 )
                 .child(
-                    div().id("send-files").flex_1().min_h_0().max_h(px(300.)).overflow_y_scroll().px(px(7.)).flex().flex_col().children(rows),
+                    div().id("send-files").flex_1().min_h_0().max_h(px(300.)).px(px(7.)).flex().flex_col().children(rows).scrolls(),
                 )
             })
             .when(status.ahead > 0, |d| d.child(note(count("sync.push.commits", status.ahead))))

@@ -243,7 +243,6 @@ impl Studio {
             .w(px(270.))
             .h_full()
             .flex_none()
-            .overflow_y_scroll()
             .px(px(14.))
             .pb(px(16.))
             .flex()
@@ -271,6 +270,7 @@ impl Studio {
                     .child(folder("songs-folder", "asset_library/backsound")),
             )
             .children(rows)
+            .scrolls()
     }
 
     fn guide_row(&self, g: &Guide, cx: &mut Context<Self>) -> impl IntoElement + use<> {

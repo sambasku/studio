@@ -18,7 +18,6 @@ impl Studio {
                     .id("overview")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .px(px(20.))
                     .pt(px(6.))
                     .pb(px(20.))
@@ -34,7 +33,8 @@ impl Studio {
                             .child(about(ep))
                             .child(self.cast(ep)),
                     )
-                    .child(self.history_section(cx)),
+                    .child(self.history_section(cx))
+                    .scrolls(),
                 SharedString::from(format!("overview-{}", ep.id)),
                 6.,
             ))

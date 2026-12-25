@@ -378,12 +378,13 @@ impl Studio {
             .pb(px(12.))
             .into_any_element(),
         };
+        let mark = live.filter(|_| !over).map(|l| scroll_mark(&l.list));
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(self.agent_head(live, draft, cx))
-            .child(rise(div().flex_1().min_h_0().child(feed), SharedString::from(format!("agent-{id}")), 6.))
+            .child(rise(div().relative().flex_1().min_h_0().child(feed).children(mark), SharedString::from(format!("agent-{id}")), 6.))
             .children(live.and_then(|l| l.session.asks.first().map(|a| self.ask_panel(a, l, cx))))
             .children(self.given_bar(cx).filter(|_| id == library::ID))
             .child(self.composer_bar(live, cx))
@@ -724,7 +725,7 @@ fn tool_icon(sort: Sort) -> &'static str {
     }
 }
 
-fn tool_body(id: impl Into<ElementId>, tool: &Tool) -> Stateful<Div> {
+fn tool_body(id: impl Into<ElementId>, tool: &Tool) -> Div {
     const MOST: usize = 300;
     let all = tool.body();
     let hidden = all.len().saturating_sub(MOST);
@@ -741,5 +742,5 @@ fn tool_body(id: impl Into<ElementId>, tool: &Tool) -> Stateful<Div> {
     if lines.is_empty() {
         lines.push(div().child(tr("agent.no_output")));
     }
-    code_block(id).children(lines).when(hidden > 0, |d| d.child(fill("agent.more_lines", &[("n", &hidden.to_string())])))
+    code_block(id).children(lines).when(hidden > 0, |d| d.child(fill("agent.more_lines", &[("n", &hidden.to_string())]))).scrolls()
 }

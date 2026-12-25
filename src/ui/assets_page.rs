@@ -52,7 +52,6 @@ impl Studio {
                     .id("assets")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .px(px(20.))
                     .pt(px(6.))
                     .pb(px(16.))
@@ -69,7 +68,8 @@ impl Studio {
                             .child(self.audio_section(ep, cx))
                             .child(self.screen_section(ep, cx)),
                     )
-                    .child(self.needs_section(ep, cx)),
+                    .child(self.needs_section(ep, cx))
+                    .scrolls(),
                 SharedString::from(format!("assets-{}", ep.id)),
                 6.,
             ))

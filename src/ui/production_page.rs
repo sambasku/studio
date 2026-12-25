@@ -60,7 +60,6 @@ impl Studio {
                     .id("production")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .px(px(20.))
                     .pt(px(6.))
                     .pb(px(16.))
@@ -78,7 +77,8 @@ impl Studio {
                             .child(self.scene_group(ep, scenes, cx))
                             .child(self.group("clapper", "video", tr("group.video"), &film, film_open && idle, cx)),
                     )
-                    .child(self.result_section(ep, cx)),
+                    .child(self.result_section(ep, cx))
+                    .scrolls(),
                 SharedString::from(format!("production-{}", ep.id)),
                 6.,
             ))
@@ -291,6 +291,7 @@ impl Studio {
                     }),
             )
             .child(
+                div().relative().flex().flex_col().flex_1().min_h_0().child(
                 list(
                     self.log_list.clone(),
                     cx.processor(|s, i: usize, _, _| {
@@ -314,7 +315,8 @@ impl Studio {
                 )
                 .flex_1()
                 .min_h_0()
-                .pb(px(10.)),
+                .pb(px(10.)))
+                .child(scroll_mark(&self.log_list)),
             );
         unfold(panel, "log-in", LOG)
     }
