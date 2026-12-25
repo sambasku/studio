@@ -20,6 +20,8 @@ pub struct Send {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Way {
     Pull,
+    Commit,
+    Sync,
     Push,
 }
 
@@ -126,16 +128,13 @@ impl Studio {
             return;
         }
         let Some(status) = &self.git else { return self.tell(tr("sync.no_repo").into(), true, window, cx) };
-        if status.changes.is_empty() && status.ahead == 0 {
-            return self.tell(tr("sync.nothing").into(), false, window, cx);
-        }
         let mine = |c: &&Change| Some(c.group()) == self.selected.as_deref();
         let chosen: HashSet<String> = status.changes.iter().find(mine).map(|c| c.group().to_string()).into_iter().collect();
         self.close_dialogs();
         let message = cx.new(|cx| InputState::new(window, cx));
         message.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe_in(&message, window, |s, _, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => s.push(window, cx),
+            InputEvent::PressEnter { .. } => s.commit(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         });
@@ -207,16 +206,29 @@ impl Studio {
         self.selection_changed(window, cx);
     }
 
-    fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(send), Some(status)) = (&self.send, &self.git) else { return };
         let paths: Vec<String> =
             status.changes.iter().filter(|c| send.chosen.contains(c.group())).map(|c| c.path.clone()).collect();
-        if paths.is_empty() && status.ahead == 0 {
+        if paths.is_empty() {
             return;
         }
         let typed = send.message.read(cx).value().trim().to_string();
         let message = if typed.is_empty() { self.usual_message(&send.chosen) } else { typed };
-        self.sync(Way::Push, window, cx, move |root| git::send(&root, &message, &paths).map(|()| tr("sync.sent").into()));
+        self.sync(Way::Commit, window, cx, move |root| git::commit(&root, &message, &paths).map(|()| tr("sync.committed").into()));
+        self.finish_send(window);
+    }
+
+    fn publish(&mut self, pull_first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if pull_first {
+            self.sync(Way::Sync, window, cx, |root| git::sync(&root).map(|()| tr("sync.synced").into()));
+        } else {
+            self.sync(Way::Push, window, cx, |root| git::push(&root).map(|()| tr("sync.sent").into()));
+        }
+        self.finish_send(window);
+    }
+
+    fn finish_send(&mut self, window: &mut Window) {
         if self.syncing.is_some() {
             self.send = None;
             self.focus.focus(window);
@@ -230,6 +242,8 @@ impl Studio {
         let name = name.rsplit('/').next().unwrap_or_default().to_string();
         let label = match self.syncing {
             Some((Way::Pull, _)) => tr("sync.pulling").to_string(),
+            Some((Way::Commit, _)) => tr("sync.committing").to_string(),
+            Some((Way::Sync, _)) => tr("sync.syncing").to_string(),
             Some((Way::Push, _)) => tr("sync.pushing").to_string(),
             None if !known && self.root.as_deref().is_some_and(git::is_repo) => "...".into(),
             None if !known => tr("sync.no_repo").to_string(),
@@ -344,7 +358,7 @@ impl Studio {
         let rows: Vec<_> = rows.collect();
         let every = picked == status.changes.len();
         let to = git::short_name(&self.remote);
-        let title = if to.is_empty() { tr("sync.push").to_string() } else { fill("sync.title", &[("repo", &to)]) };
+        let title = if to.is_empty() { tr("sync.git").to_string() } else { fill("sync.title", &[("repo", &to)]) };
         let card = div()
             .id("send-card")
             .w(px(500.))
@@ -363,7 +377,7 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(icon("upload", 15., YELLOW))
+                    .child(icon("branch", 15., YELLOW))
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title)),
             )
             .when(!rows.is_empty(), |d| {
@@ -414,8 +428,19 @@ impl Studio {
                             .click(cx.listener(|s, _, window, cx| s.close_overlay(window, cx))),
                     )
                     .child(
-                        button("do-send", tr("sync.push"), Some("upload"), Look::Main)
-                            .click_if(picked > 0 || status.ahead > 0, cx.listener(|s, _, window, cx| s.push(window, cx))),
+                        button("do-sync", tr("sync.sync"), Some("redo"), Look::Plain)
+                            .tip(tr("sync.sync.tip"))
+                            .click_if(status.upstream.is_some(), cx.listener(|s, _, window, cx| s.publish(true, window, cx))),
+                    )
+                    .child(
+                        button("do-commit", tr("sync.commit"), Some("commit"), if picked > 0 { Look::Main } else { Look::Plain })
+                            .tip(tr("sync.commit.tip"))
+                            .click_if(picked > 0, cx.listener(|s, _, window, cx| s.commit(window, cx))),
+                    )
+                    .child(
+                        button("do-send", tr("sync.push"), Some("upload"), if picked == 0 { Look::Main } else { Look::Plain })
+                            .tip(tr("sync.push.tip"))
+                            .click_if(status.ahead > 0, cx.listener(|s, _, window, cx| s.publish(false, window, cx))),
                     ),
             );
         assets_page::overlay("send", cx).child(rise(card, "send-card-in", 10.))

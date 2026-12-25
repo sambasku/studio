@@ -132,9 +132,17 @@ Kalau aplikasinya berhenti mendadak, trace-nya disimpan dan ditawarkan saat dibu
 | Windows | `%LOCALAPPDATA%\SambasKu Studio\logs` |
 | Linux | `~/.local/state/sambasku-studio/logs` |
 
-## Pull dan push
+## Sinkronisasi Git
 
-Baris di bawah daftar episode menunjukkan repo dan jumlah perubahan yang belum dikirim. Pull (⇧⌘L) hanya berjalan kalau tidak menimpa perubahanmu. Push (⇧⌘P) menampilkan apa saja yang berubah, dan hanya yang kamu centang yang dikirim. Tidak pernah force push.
+Di bawah daftar episode, pilih Pull (⇧⌘L) untuk mengambil perubahan atau buka dialog Git (⇧⌘P).
+
+- **Sync** mengambil perubahan lalu mengirim commit lokal. File yang belum kamu commit tetap di komputer.
+- **Commit** menyimpan perubahan yang dicentang secara lokal. Pilih Generate untuk membuat pesan atau tulis sendiri, lalu tekan Enter.
+- **Push** mengirim commit lokal tanpa menarik perubahan. Kalau cabang tujuan sudah lebih maju, gunakan Sync.
+
+Studio tidak pernah melakukan force push.
+
+![Dialog Git](docs/push.jpg)
 
 ## Warna tahap
 
@@ -162,7 +170,7 @@ Di Windows dan Linux, ⌘ adalah Ctrl.
 | ⌘1 sampai ⌘5 | Pindah tab |
 | ⌘0 | Library |
 | ⌘, | Settings |
-| ⇧⌘L, ⇧⌘P | Pull, push |
+| ⇧⌘L, ⇧⌘P | Pull, buka dialog Git |
 | ↑ ↓ | Pindah episode |
 | ← → | File sebelumnya dan berikutnya |
 | Spasi | Play atau pause |

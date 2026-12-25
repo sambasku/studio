@@ -547,6 +547,11 @@ fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
     click(cx, "tick-all");
     click(cx, "summary");
     click(cx, "group-26_kata");
+    click(cx, "do-commit");
+    wait(cx, &studio, |s| s.syncing.is_none() && s.git.as_ref().is_some_and(|g| g.ahead == 1));
+    assert_eq!(notice(cx, &studio), tr("sync.committed"));
+    assert_eq!(git(&["log", "-1", "--format=%s", "origin/main"]), "Start");
+    click(cx, "push");
     click(cx, "do-send");
     wait(cx, &studio, |s| s.syncing.is_none() && s.git.as_ref().is_some_and(|g| g.changes.len() == 1));
     assert_eq!(notice(cx, &studio), tr("sync.sent"));
