@@ -51,7 +51,7 @@ Folder kontennya tetap satu kalau alamatnya sama. Untuk mencoba hal yang berisik
 - **Content folder:** folder repo konten di komputer ini. Bisa diganti kapan saja.
 - **Repository:** alamat repo tujuan pull dan push.
 - **Mobile app:** folder kode aplikasi mobile, tempat agent mencari teks, warna, dan layar aplikasi tanpa mengubahnya. Kalau tidak dipilih, dipakai folder `mobile` di sebelah folder konten. Yang dibaca adalah branch yang sedang aktif di folder itu.
-- **Agent:** Claude, OpenCode, Cursor, Hermes, atau Qwen, asal program baris perintahnya terpasang dan sudah login. Pilihan ini untuk sesi baru; sesi yang sudah berjalan tetap dengan agent-nya. Mode izin diingat per agent.
+- **Agent:** Claude, OpenCode, Cursor, atau Hermes, asal program baris perintahnya terpasang dan sudah login. Pilihan ini untuk sesi baru; sesi yang sudah berjalan tetap dengan agent-nya. Mode izin diingat per agent. Login `cursor-agent` terpisah dari login di aplikasi Cursor; kalau belum login, tombol **Sign in** muncul di tab Agent dan membuka browser.
 - **Permission:** `Ask` bertanya sebelum mengubah file atau menjalankan perintah, `Edits` hanya bertanya untuk perintah, `Auto` bekerja sendiri dan langkah berisiko tetap dicek dulu.
 - **Sounds:** suara pendek saat video selesai dirender, narasi selesai, revisi naskah selesai, atau ada yang gagal. Bisa dimatikan.
 - **Problem report:** lihat bagian [Kalau ada masalah](#kalau-ada-masalah).

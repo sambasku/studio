@@ -9,6 +9,8 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let first = args.first().map_or("", String::as_str);
     match (me.file_stem().unwrap().to_str().unwrap(), first) {
+        // signing in worked
+        ("agent", "login") => {}
         ("agent", _) => agent(),
         ("python", "-c") => println!("skia"),
         ("python", "--version") => println!("Python 3.9.6"),

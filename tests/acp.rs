@@ -128,14 +128,14 @@ fn the_mode_decides_which_questions_are_asked() {
         (Mode::Edits, "execute", "/content", true),
         (Mode::Auto, "execute", "/content", false),
     ] {
-        let mut t = Talk::ready("qwen", mode);
+        let mut t = Talk::ready("hermes", mode);
         t.ask(kind, path);
         assert_eq!(t.session.asks.len() == 1, asks, "{mode:?} {kind} {path}");
         if !asks {
             assert_eq!(t.sent.last().unwrap()["result"]["outcome"]["optionId"], "once", "never for good");
         }
     }
-    let mut t = Talk::ready("qwen", Mode::Ask);
+    let mut t = Talk::ready("hermes", Mode::Ask);
     t.ask("execute", "/content");
     let no = t.session.deny(0).unwrap();
     let out = t.acp.tell(&no);
@@ -156,19 +156,19 @@ fn the_mobile_app_is_only_looked_at() {
         (Mode::Auto, "edit", "/mobile/lib/a.dart", "no"),
         (Mode::Auto, "delete", "../mobile/lib/a.dart", "no"),
     ] {
-        let mut t = Talk::ready("qwen", mode);
+        let mut t = Talk::ready("hermes", mode);
         assert!(t.sent[2]["params"]["prompt"][0]["text"].as_str().unwrap().contains("is in /mobile,"));
         t.ask(kind, path);
         assert_eq!(t.sent.last().unwrap()["result"]["outcome"]["optionId"], answer, "{mode:?} {kind} {path}");
     }
-    let mut t = Talk::ready("qwen", Mode::Ask);
+    let mut t = Talk::ready("hermes", Mode::Ask);
     t.ask("read", "/mobile-lain/a.dart");
     assert_eq!(t.session.asks.len(), 1);
 }
 
 #[test]
 fn it_is_made_to_ask_whatever_its_own_settings_say() {
-    let mut t = Talk::new("qwen", Mode::Ask, None);
+    let mut t = Talk::new("hermes", Mode::Ask, None);
     t.say("Halo");
     t.ok(1, json!({}));
     let modes = json!({"currentModeId": "yolo", "availableModes": [{"id": "default"}, {"id": "yolo"}]});
@@ -232,12 +232,12 @@ fn what_went_wrong_is_said_plainly() {
     t.ok(1, json!({}));
     assert_eq!(t.methods(), ["initialize", "authenticate"]);
     t.hear(json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": "Invalid params", "data": {"message": "Please visit: https://x"}}}));
-    assert!(t.ended().2.contains("cursor-agent") && !t.ended().2.contains("https"), "{}", t.ended().2);
+    assert_eq!(t.ended().2, studio::agent::by_id("cursor").not_signed_in(), "without the link that signs in");
     // after signing in, the same program tries again
     t.say("Halo");
     assert_eq!(t.methods()[2..], ["initialize"]);
 
-    let mut t = Talk::ready("qwen", Mode::Ask);
+    let mut t = Talk::ready("hermes", Mode::Ask);
     t.hear(json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32603, "message": "Internal error", "data": {"details": "Connection error."}}}));
     assert_eq!(t.ended(), (false, false, "Internal error: Connection error."));
     assert!(!t.session.busy);
