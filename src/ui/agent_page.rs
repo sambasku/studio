@@ -4,10 +4,11 @@ use super::widgets::*;
 use super::*;
 use gpui_component::text::TextView;
 use studio::acp::{Acp, Out};
-use studio::agent::{Agent, Ask, Item, Mark, Mode, Session, Sort, Tool, Work};
+use studio::agent::{Agent, Ask, Item, Mark, Mode, Session, Sort, Start, Tool, Work};
 use studio::chime::Shape;
 use studio::library;
 use studio::media::clock;
+use studio::models::{Menu, Pick};
 use studio::sessions::Log;
 use studio::text::{fill, tr};
 
@@ -67,6 +68,27 @@ impl Live {
         self.pass(out);
     }
 
+    /// Another model or effort for a program that is open.
+    pub(super) fn set_pick(&mut self, pick: &Pick) {
+        match &mut self.bridge {
+            Some(b) => {
+                let out = b.set_pick(pick);
+                self.pass(out);
+            }
+            None => studio::agent::set_pick(pick).into_iter().for_each(|l| self.send(l)),
+        }
+    }
+
+    /// What it said it offers, once.
+    fn menu(&mut self, line: &str) -> Option<Menu> {
+        match &mut self.bridge {
+            // there can be a thousand models in it
+            Some(b) => std::mem::take(&mut b.news).then(|| b.menu.clone()).flatten(),
+            None if line.contains("\"control_response\"") => Menu::of_claude(&serde_json::from_str(line).ok()?),
+            None => None,
+        }
+    }
+
     /// A line from the agent. Returns false when nothing that is shown has changed.
     fn hear(&mut self, line: String) -> bool {
         let out = match &mut self.bridge {
@@ -108,7 +130,7 @@ impl Studio {
         live.filter(|l| !l.session.items.is_empty()).map_or(self.settings.agent, |l| l.session.agent())
     }
 
-    fn program_of(&self, agent: &Agent) -> Option<PathBuf> {
+    pub(super) fn program_of(&self, agent: &Agent) -> Option<PathBuf> {
         if agent.id == self.settings.agent.id { self.agent_program.clone() } else { agent.find() }
     }
 
@@ -179,7 +201,7 @@ impl Studio {
 
     /// Under a turn that ended because nobody is signed in.
     fn sign_in_bar(&self, agent: &'static Agent, cx: &mut Context<Self>) -> Div {
-        let bar = div().pt(px(6.)).flex().items_center().gap(px(8.));
+        let bar = div().flex().items_center().gap(px(8.));
         if self.signing.is_some() {
             return bar.child(note(tr("agent.sign_in.wait"))).child(button("sign-in-stop", tr("agent.stop"), Some("stop"), Look::Quiet).click(
                 cx.listener(|s, _, _, cx| {
@@ -242,7 +264,7 @@ impl Studio {
         if !self.agents.contains_key(&id) {
             self.new_live(&id);
         }
-        if self.agents[&id].session.items.is_empty() {
+        if !self.agents[&id].session.has_agent() {
             // from here on it stays with this agent
             let line = studio::agent::made_by(self.settings.agent);
             self.agents.get_mut(&id).expect("added above").hear(line);
@@ -255,17 +277,22 @@ impl Studio {
             let Some(program) = program else {
                 return self.tell(fill("agent.missing", &[("agent", agent.name)]), true, window, cx);
             };
-            let cmd = agent.command(program, &root, mobile.as_deref(), &id, mode, live.session.id.as_deref());
+            let (pick, resume) = (self.settings.pick_of(agent), live.session.id.clone());
+            let start = Start { root: &root, mobile: mobile.as_deref(), ep: &id, mode, pick: &pick, resume: resume.as_deref() };
+            let cmd = agent.command(program, &start);
             let (run, mut events) = match job::talk(&cmd) {
                 Ok(r) => r,
                 Err(e) => return self.fail(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), "", cx),
             };
             log::info!("{} opened for {id}", agent.name);
             live.run = Some(run);
-            live.bridge = agent.bridge(&root, mobile.as_deref(), &id, mode, live.session.id.as_deref());
+            live.bridge = agent.bridge(&start);
             self.turns += 1;
             live.turn = self.turns;
             let turn = live.turn;
+            if agent.checks() && !self.menus.contains_key(agent.id) {
+                live.send(studio::agent::hello());
+            }
             cx.spawn_in(window, async move |this, cx| {
                 use futures::StreamExt as _;
                 while let Some(event) = events.next().await {
@@ -274,7 +301,14 @@ impl Studio {
                         let ep = ep.clone();
                         let worked = live.session.busy;
                         let changed = match event {
-                            job::Event::Line(line) => live.hear(line),
+                            job::Event::Line(line) => {
+                                let menu = live.menu(&line);
+                                let changed = live.hear(line);
+                                if let Some(menu) = menu {
+                                    s.menus.insert(live.session.agent().id, menu);
+                                }
+                                changed
+                            }
                             job::Event::End(_) => {
                                 live.session.closed();
                                 (live.run, live.bridge) = (None, None);
@@ -324,6 +358,9 @@ impl Studio {
         let line = live.session.say(shown, text.trim());
         // later the feed is read back from the log, so that says the same
         live.log.add(&studio::agent::told(shown));
+        if text.trim() != shown {
+            live.log.add(&studio::agent::heard(text.trim()));
+        }
         live.send(line);
         live.list.scroll_to_reveal_item(live.session.items.len());
         self.keep_drawing(cx);
@@ -344,6 +381,49 @@ impl Studio {
             }
         }
         sounds.into_iter().for_each(|s| self.chime(s));
+    }
+
+    /// Ask the same again, or ask it of another agent, which starts from nothing.
+    fn retry(&mut self, with: Option<&'static Agent>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let Some(live) = self.agents.get(&id).filter(|l| !l.session.busy) else { return };
+        let asked = &live.session.asked;
+        // an episode without a folder is still only its clue
+        let first = with.is_some() && id.ends_with('_');
+        let Some((shown, text)) = if first { asked.first() } else { asked.last() }.cloned() else { return };
+        if let Some(agent) = with {
+            self.new_live(&id);
+            self.agents.get_mut(&id).expect("just made").hear(studio::agent::made_by(agent));
+        }
+        self.ask_agent(&shown, text, window, cx);
+        self.hint(window, cx);
+    }
+
+    /// Under a turn that did not end well: the ways to go on.
+    fn retry_bar(&self, agent: &'static Agent, sign_in: bool, cx: &mut Context<Self>) -> Div {
+        let look = if sign_in { Look::Plain } else { Look::Main };
+        let others: Vec<_> = studio::agent::AGENTS
+            .iter()
+            .filter(|a| a.id != agent.id && self.installed.contains(a.id))
+            .map(|a| {
+                button(SharedString::from(format!("retry-{}", a.id)), a.name, None, Look::Quiet)
+                    .tip(fill("agent.retry.with.tip", &[("agent", a.name)]))
+                    .click(cx.listener(move |s, _, window, cx| s.retry(Some(a), window, cx)))
+            })
+            .collect();
+        div()
+            .pt(px(6.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .when(sign_in, |d| d.child(self.sign_in_bar(agent, cx)))
+            .child(
+                button("retry", tr("agent.retry"), Some("redo"), look)
+                    .tip(tr("agent.retry.tip"))
+                    .click(cx.listener(|s, _, window, cx| s.retry(None, window, cx))),
+            )
+            .when(!others.is_empty(), |d| d.child(note(tr("agent.retry.with"))).children(others))
     }
 
     fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,7 +538,6 @@ impl Studio {
             Some(_) => (tr("agent.idle").to_string(), DIM),
             None => (String::new(), DIM),
         };
-        let model = live.map(|l| l.session.model.clone()).filter(|m| !m.is_empty());
         let agent = live.map_or(self.settings.agent, |l| l.session.agent());
         let pills = if live.is_none() { self.agent_pills(cx) } else { vec![] };
         let modes = Mode::ALL.map(|m| {
@@ -482,7 +561,7 @@ impl Studio {
                 false => d.child(div().flex().gap(px(1.)).children(pills)),
             })
             .child(note(status.0).text_color(rgb(status.1)))
-            .children(model.map(chip))
+            .child(self.model_button("choose-model", agent, live.map(|l| l.session.model.as_str()), cx))
             .child(div().flex_1())
             .child(icon("target", 12., DIM))
             .child(div().flex().gap(px(1.)).children(modes))
@@ -595,7 +674,7 @@ impl Studio {
                     .child(lead(glyph, color))
                     .child(body(12., color).child(text).when(!why.trim().is_empty(), |d| {
                         d.child(div().text_color(rgb(DIM)).child(why.trim().to_string()))
-                    }).when(sign_in, |d| d.child(self.sign_in_bar(agent, cx))))
+                    }).when(last && !ok, |d| d.child(self.retry_bar(agent, sign_in, cx))))
                     .into_any_element()
             }
         }

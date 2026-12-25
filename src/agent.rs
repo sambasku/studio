@@ -4,6 +4,7 @@ use crate::acp::Acp;
 use crate::episode::Episode;
 use crate::library;
 use crate::job::Cmd;
+use crate::models::Pick;
 use crate::text::{fill, tr};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,20 @@ const fn acp(id: &'static str, name: &'static str, program: &'static str, args: 
 
 /// OpenCode does everything without asking unless its configuration says otherwise.
 const OPENCODE_ASKS: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#;
+
+/// What a session begins with, or goes on with.
+#[derive(Clone, Copy)]
+pub struct Start<'a> {
+    pub root: &'a Path,
+    /// the code of the mobile app, to look things up in
+    pub mobile: Option<&'a Path>,
+    /// the episode the session belongs to
+    pub ep: &'a str,
+    pub mode: Mode,
+    pub pick: &'a Pick,
+    /// continues an earlier session with everything it knows
+    pub resume: Option<&'a str>,
+}
 
 /// The first one is the default. Another agent with the Agent Client Protocol is one more line.
 pub static AGENTS: [Agent; 4] = [
@@ -131,13 +146,12 @@ impl Agent {
     }
 
     /// What stands between the session and an agent with another protocol.
-    pub fn bridge(&'static self, root: &Path, mobile: Option<&Path>, ep: &str, mode: Mode, resume: Option<&str>) -> Option<Acp> {
-        (!self.checks()).then(|| Acp::new(self, root, mobile, ep, mode, resume))
+    pub fn bridge(&'static self, start: &Start) -> Option<Acp> {
+        (!self.checks()).then(|| Acp::new(self, start))
     }
 
-    /// `ep` is the episode the session belongs to, `mobile` the code of the app it may look things up in; `resume`
-    /// continues an earlier session with everything it knows.
-    pub fn command(&self, program: PathBuf, root: &Path, mobile: Option<&Path>, ep: &str, mode: Mode, resume: Option<&str>) -> Cmd {
+    pub fn command(&self, program: PathBuf, start: &Start) -> Cmd {
+        let Start { root, mobile, ep, mode, pick, resume } = *start;
         if let Speaks::Acp { args, env, .. } = self.speaks {
             return Cmd { program, args: args.iter().map(|a| a.to_string()).collect(), cwd: root.into(), env: env.to_vec() };
         }
@@ -163,6 +177,9 @@ impl Agent {
         args.extend(["--append-system-prompt".into(), scope(ep, mobile)]);
         if let Some(m) = mobile {
             args.extend(["--settings".into(), look_only(m)]);
+        }
+        for (name, value) in [("--model", &pick.model), ("--effort", &pick.effort)] {
+            args.extend(value.iter().flat_map(|v| [name.to_string(), v.clone()]));
         }
         if let Some(id) = resume {
             args.extend(["--resume".into(), id.into()]);
@@ -318,6 +335,8 @@ pub struct Question {
 #[derive(Default)]
 pub struct Session {
     pub items: Vec<Item>,
+    /// everything that was asked: what the feed says, and what the agent was told
+    pub asked: Vec<(String, String)>,
     pub asks: Vec<Ask>,
     /// to continue it later
     pub id: Option<String>,
@@ -348,11 +367,18 @@ impl Session {
         by_id(&self.agent)
     }
 
+    /// Somebody works on it already.
+    pub fn has_agent(&self) -> bool {
+        !self.agent.is_empty()
+    }
+
     // ------------------------------------------------------------ to the agent
 
     /// `shown` is what the feed says; a prompt of the app itself is long and in English.
     pub fn say(&mut self, shown: &str, text: &str) -> String {
         self.items.push(Item::Asked(shown.into()));
+        // an old log has only what was shown
+        self.asked.push((shown.into(), if text.is_empty() { shown } else { text }.into()));
         self.busy = true;
         told(text)
     }
@@ -525,6 +551,12 @@ impl Session {
                 self.noise.clear();
                 true
             }
+            "prompt" => {
+                if let Some(last) = self.asked.last_mut() {
+                    last.1 = o["text"].as_str().unwrap_or_default().into();
+                }
+                false
+            }
             "agent" => {
                 self.agent = o["agent"].as_str().unwrap_or_default().into();
                 false
@@ -622,6 +654,23 @@ pub fn told(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
 }
 
+/// What the agent really heard, for the log, which otherwise says what the feed shows.
+pub fn heard(text: &str) -> String {
+    json!({"type": "system", "subtype": "prompt", "text": text}).to_string()
+}
+
+/// Asks Claude what it offers; `Menu::of_claude` reads the answer.
+pub fn hello() -> String {
+    json!({"type": "control_request", "request_id": "hello", "request": {"subtype": "initialize"}}).to_string()
+}
+
+/// For a Claude that is open already.
+pub fn set_pick(pick: &Pick) -> [String; 2] {
+    let model = json!({"subtype": "set_model", "model": pick.model.as_deref().unwrap_or("default")});
+    let effort = json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": pick.effort}});
+    [("model", model), ("effort", effort)].map(|(id, r)| json!({"type": "control_request", "request_id": id, "request": r}).to_string())
+}
+
 /// Says at the start of a session who works on it.
 pub fn made_by(agent: &Agent) -> String {
     json!({"type": "system", "subtype": "agent", "agent": agent.id}).to_string()
@@ -651,7 +700,7 @@ pub fn keep(line: &str) -> Option<String> {
         "system" if o["subtype"] == "init" => {
             json!({"type": "system", "subtype": "init", "session_id": o["session_id"], "model": o["model"]})
         }
-        "system" if o["subtype"] == "agent" => o,
+        "system" if o["subtype"] == "agent" || o["subtype"] == "prompt" => o,
         "result" => json!({"type": "result", "is_error": o["is_error"], "result": o["result"], "duration_ms": o["duration_ms"]}),
         "control_request" if o["request"]["subtype"] == "interrupt" => o,
         _ => return None,

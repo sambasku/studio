@@ -493,7 +493,8 @@ fn the_agent_is_followed_and_answered(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, "send-agent");
     wait(cx, &studio, |s| session(s) == (true, 1));
-    assert_eq!(heard().lines().count(), 3);
+    // two messages and an answer, and once the question what it offers
+    assert_eq!((heard().lines().count(), heard().matches("\"initialize\"").count()), (4, 1));
     click(cx, "stop-agent");
     wait(cx, &studio, |s| session(s) == (false, 0));
     click(cx, "new-session");
@@ -676,6 +677,82 @@ fn signing_in_starts_from_the_error_it_ended_with(cx: &mut TestAppContext) {
     wait(cx, &studio, |s| s.signing.is_none());
     assert_eq!(notice(cx, &studio), fill("agent.sign_in.done", &[("agent", "Cursor")]));
     studio.read_with(cx, |s, _| assert!(s.agents["27_acara"].run.is_none(), "the next message starts it afresh"));
+}
+
+#[gpui::test]
+fn a_failed_turn_is_tried_again_or_given_to_another_agent(cx: &mut TestAppContext) {
+    use studio::agent::by_id;
+    let b = Bench::new();
+    let answers = [
+        r#"{"jsonrpc":"2.0","id": 1,"result":{"agentCapabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","id": 2,"error":{"code":-32603,"message":"Connection error."}}"#,
+    ];
+    fs::write(b.root().join("stream"), answers.join("\n")).unwrap();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| {
+        s.settings.agent = by_id("hermes");
+        // the other one is looked up on this computer; any name will do as long as it is in the list
+        s.installed = HashSet::from(["hermes", "claude"]);
+    });
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    let ends = |s: &Studio| s.agents["27_acara"].session.items.iter().filter(|i| matches!(i, studio::agent::Item::Ended { ok: false, .. })).count();
+    wait(cx, &studio, |s| ends(s) == 1);
+    click(cx, "retry");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asked.len() == 2);
+    studio.read_with(cx, |s, _| {
+        let asked = &s.agents["27_acara"].session.asked;
+        assert!(asked[0] == asked[1] && asked[0].0 == tr("task.produce") && asked[0].1.contains("Produce episode 27_acara"));
+    });
+
+    // after a restart it still knows what it had said
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| {
+        s.agents.clear();
+        s.open_root(Some(root), window, cx);
+        assert!(s.agents["27_acara"].session.asked[1].1.contains("Produce episode 27_acara"));
+        s.settings.agent = by_id("claude");
+    });
+    cx.run_until_parked();
+    click(cx, "tab-agent");
+    click(cx, "retry-claude");
+    studio.read_with(cx, |s, _| {
+        let session = &s.agents["27_acara"].session;
+        assert_eq!((session.agent().id, session.asked.len()), ("claude", 1), "a session of its own");
+    });
+}
+
+#[gpui::test]
+fn the_model_and_the_effort_are_kept_for_the_agent(cx: &mut TestAppContext) {
+    use studio::agent::by_id;
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let level = |v: &str| serde_json::json!({"value": v, "name": v});
+    let options = serde_json::json!([
+        {"id": "model", "currentValue": "m0", "options": (0..30).map(|i| level(&format!("m{i}"))).collect::<Vec<_>>()},
+        {"id": "effort", "category": "thought_level", "currentValue": "low", "options": [level("low"), level("high")]},
+    ]);
+    let menu = studio::models::Menu::of_session(&serde_json::json!({ "configOptions": options }));
+    studio.update(cx, |s, _| drop(s.menus.insert("claude", menu)));
+    click(cx, "tab-agent");
+    click(cx, "choose-model");
+    cx.run_until_parked();
+    studio.update_in(cx, |s, window, cx| {
+        let find = s.choosing.as_ref().unwrap().find.clone();
+        find.update(cx, |i, cx| i.set_value("M27", window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("model-2").is_none(), "only what was looked for, under the default");
+    click(cx, "model-1");
+    click(cx, "effort-2");
+    let settings = Settings::load(b.root().join("settings.json"));
+    let pick = settings.pick_of(by_id("claude"));
+    assert_eq!((pick.model.as_deref(), pick.effort.as_deref()), (Some("m27"), Some("high")));
+    assert_eq!(settings.pick_of(by_id("hermes")), Default::default());
+    click(cx, "effort-0");
+    cx.simulate_keystrokes("escape");
+    assert!(studio.read_with(cx, |s, _| s.choosing.is_none()));
+    assert_eq!(Settings::load(b.root().join("settings.json")).pick_of(by_id("claude")).effort, None);
 }
 
 #[gpui::test]

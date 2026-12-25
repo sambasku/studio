@@ -2,7 +2,8 @@
 //! Hermes. This translates both directions to the lines of `claude -p`, so the session, its log and the page know
 //! only one language. It is also where permissions are decided: these agents are always made to ask, and the mode
 //! says which questions reach the person.
-use crate::agent::{Agent, Mode, scope};
+use crate::agent::{Agent, Mode, Start, scope};
+use crate::models::{Menu, Pick};
 use crate::text::{fill, tr};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -28,6 +29,8 @@ enum Call {
     Login,
     New,
     Resume,
+    /// the model or the effort, with the value that was asked for
+    Pick(String),
     Prompt,
     Other,
 }
@@ -67,7 +70,13 @@ pub struct Acp {
     /// the session of the last time
     resume: Option<String>,
     session: String,
-    model: String,
+    /// what it offers and uses, as it said last
+    pub menu: Option<Menu>,
+    /// the menu is another one than a moment ago
+    pub news: bool,
+    pick: Pick,
+    /// what it did not take
+    refused: Vec<String>,
     can: Value,
     /// messages that wait for the session, or for the end of the turn
     queue: VecDeque<String>,
@@ -91,7 +100,8 @@ pub struct Acp {
 const AROUND: usize = 3;
 
 impl Acp {
-    pub fn new(agent: &'static Agent, root: &Path, mobile: Option<&Path>, ep: &str, mode: Mode, resume: Option<&str>) -> Self {
+    pub fn new(agent: &'static Agent, start: &Start) -> Self {
+        let Start { root, mobile, ep, mode, pick, resume } = *start;
         Self {
             agent,
             root: root.into(),
@@ -101,7 +111,10 @@ impl Acp {
             phase: Phase::Fresh,
             resume: resume.map(String::from),
             session: String::new(),
-            model: String::new(),
+            menu: None,
+            news: false,
+            pick: pick.clone(),
+            refused: vec![],
             can: Value::Null,
             queue: VecDeque::new(),
             prompting: false,
@@ -127,12 +140,7 @@ impl Acp {
             "user" => {
                 self.queue.push_back(o["message"]["content"].as_str().unwrap_or_default().into());
                 match self.phase {
-                    Phase::Fresh => {
-                        self.phase = Phase::Opening;
-                        let can = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
-                        let me = json!({"name": "sambasku-studio", "version": env!("CARGO_PKG_VERSION")});
-                        self.call(Call::Hello, "initialize", json!({"protocolVersion": 1, "clientCapabilities": can, "clientInfo": me}), &mut out);
-                    }
+                    Phase::Fresh => out = self.begin(),
                     Phase::Closed => self.open(&mut out),
                     Phase::Ready => self.next_prompt(&mut out),
                     Phase::Opening => {}
@@ -162,6 +170,49 @@ impl Acp {
             _ => {}
         }
         out
+    }
+
+    /// Open a session without saying anything yet.
+    pub fn begin(&mut self) -> Out {
+        let mut out = Out::default();
+        self.phase = Phase::Opening;
+        let can = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
+        let me = json!({"name": "sambasku-studio", "version": env!("CARGO_PKG_VERSION")});
+        self.call(Call::Hello, "initialize", json!({"protocolVersion": 1, "clientCapabilities": can, "clientInfo": me}), &mut out);
+        out
+    }
+
+    /// Another model or effort, from the next message on.
+    pub fn set_pick(&mut self, pick: &Pick) -> Out {
+        let mut out = Out::default();
+        self.pick = pick.clone();
+        self.refused.clear();
+        if self.phase == Phase::Ready && !self.prompting {
+            self.settle(&mut out);
+        }
+        out
+    }
+
+    /// Ask for what was chosen, one after the other because the efforts depend on the model; then go on.
+    fn settle(&mut self, out: &mut Out) {
+        let menu = self.menu.clone().unwrap_or_default();
+        let model = self.pick.model.as_ref().filter(|m| **m != menu.model && menu.find(m).is_some());
+        let effort = self.pick.effort.as_ref().filter(|e| **e != menu.effort && menu.efforts(&Pick::default()).contains(e));
+        let new = |v: &&String| !self.refused.contains(v);
+        let (id, value) = match (model.filter(new), effort.filter(new)) {
+            (Some(m), _) => (menu.ids.0, m.clone()),
+            (None, Some(e)) => (menu.ids.1, e.clone()),
+            (None, None) => {
+                self.phase = Phase::Ready;
+                return self.next_prompt(out);
+            }
+        };
+        self.phase = Phase::Opening;
+        let (method, params) = match id {
+            Some(id) => ("session/set_config_option", json!({"sessionId": self.session, "configId": id, "value": value})),
+            None => ("session/set_model", json!({"sessionId": self.session, "modelId": value})),
+        };
+        self.call(Call::Pick(value), method, params, out);
     }
 
     /// The agent is still opening its session, which takes some of them half a minute.
@@ -201,7 +252,7 @@ impl Acp {
         self.begun = Instant::now();
         self.turn = chrono::Local::now().timestamp_millis();
         // it also marks the session as busy again when this message had to wait
-        out.show(json!({"type": "system", "subtype": "init", "session_id": self.session, "model": self.model}));
+        out.show(json!({"type": "system", "subtype": "init", "session_id": self.session, "model": self.menu.as_ref().map(|m| m.model.as_str())}));
         let params = json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]});
         self.call(Call::Prompt, "session/prompt", params, out);
     }
@@ -237,6 +288,23 @@ impl Acp {
         let (result, error) = (&o["result"], o.get("error"));
         match (call, error) {
             (Call::Other, _) => {}
+            (Call::Pick(value), None) => {
+                if result["configOptions"].is_array() {
+                    (self.menu, self.news) = (Some(Menu::of_session(result)), true);
+                } else if let Some(menu) = &mut self.menu {
+                    // an answer without the new state: it is what was asked for
+                    let now = if self.pick.model.as_ref() == Some(&value) { &mut menu.model } else { &mut menu.effort };
+                    *now = value.clone();
+                }
+                // never ask twice for the same, also when it chose something else
+                self.refused.push(value);
+                self.settle(out);
+            }
+            (Call::Pick(value), Some(e)) => {
+                log::warn!("{} did not take {value}: {e}", self.agent.name);
+                self.refused.push(value);
+                self.settle(out);
+            }
             (Call::Prompt, None) => {
                 let why = match result["stopReason"].as_str().unwrap_or("end_turn") {
                     "end_turn" => None,
@@ -274,11 +342,9 @@ impl Acp {
                     _ => self.resume.clone().unwrap_or_default(),
                 };
                 self.resume = Some(self.session.clone());
-                self.phase = Phase::Ready;
                 let options = result["configOptions"].as_array().cloned().unwrap_or_default();
                 let option = |id: &str| options.iter().find(|c| c["id"] == id);
-                let model = option("model").map(|m| &m["currentValue"]).unwrap_or(&result["models"]["currentModelId"]);
-                self.model = model.as_str().unwrap_or_default().into();
+                (self.menu, self.news) = (Some(Menu::of_session(result)), true);
                 // whatever its own settings say, it has to ask; the mode decides here
                 let asks = result["modes"]["availableModes"].as_array().into_iter().flatten().any(|m| m["id"] == "default");
                 if asks && result["modes"]["currentModeId"] != "default" {
@@ -288,7 +354,7 @@ impl Acp {
                     let set = json!({"sessionId": self.session, "configId": "edit_approval_policy", "value": "ask"});
                     self.call(Call::Other, "session/set_config_option", set, out);
                 }
-                self.next_prompt(out);
+                self.settle(out);
             }
         }
     }
@@ -302,7 +368,7 @@ impl Acp {
         let time = self.begun.elapsed().as_millis() as u64;
         out.show(json!({"type": "result", "is_error": why.is_some(), "result": why.unwrap_or_default(), "duration_ms": time}));
         if self.phase == Phase::Ready {
-            self.next_prompt(out);
+            self.settle(out);
         }
     }
 

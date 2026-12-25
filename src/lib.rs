@@ -10,6 +10,7 @@ pub mod history;
 pub mod job;
 pub mod library;
 pub mod media;
+pub mod models;
 pub mod needs;
 pub mod pasteboard;
 pub mod pipeline;

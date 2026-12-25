@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 use std::path::Path;
 use studio::acp::{Acp, Out};
-use studio::agent::{Item, Mode, Session, Sort, Work, by_id, keep, told};
+use studio::agent::{Item, Mode, Session, Sort, Start, Work, by_id, keep, told};
+use studio::models::Pick;
 use studio::text::tr;
 
 const STREAM: &str = include_str!("acp.jsonl");
@@ -18,7 +19,9 @@ struct Talk {
 
 impl Talk {
     fn new(agent: &str, mode: Mode, resume: Option<&str>) -> Self {
-        let acp = Acp::new(by_id(agent), Path::new("/content"), Some(Path::new("/mobile")), "27_acara", mode, resume);
+        let pick = Pick::default();
+        let (root, mobile) = (Path::new("/content"), Some(Path::new("/mobile")));
+        let acp = Acp::new(by_id(agent), &Start { root, mobile, ep: "27_acara", mode, pick: &pick, resume });
         Self { acp, session: Session::default(), sent: vec![], log: vec![] }
     }
 
@@ -175,7 +178,7 @@ fn it_is_made_to_ask_whatever_its_own_settings_say() {
     let options = json!([{"id": "edit_approval_policy", "currentValue": "session"}]);
     t.ok(2, json!({"sessionId": "s", "modes": modes, "configOptions": options}));
     assert_eq!(t.methods()[2..], ["session/set_mode", "session/set_config_option", "session/prompt"]);
-    let cmd = by_id("opencode").command("opencode".into(), Path::new("/content"), None, "x", Mode::Auto, None);
+    let cmd = by_id("opencode").command("opencode".into(), &Start { root: Path::new("/content"), mobile: None, ep: "x", mode: Mode::Auto, pick: &Pick::default(), resume: None });
     assert!(cmd.args == ["acp"] && cmd.env[0].1.contains(r#""bash":"ask""#));
 }
 
@@ -280,4 +283,40 @@ fn opencode_reads_the_mobile_app_without_a_question() {
     ]);
     assert_eq!(t.ended(), (true, false, ""));
     assert_eq!(shown(&Session::replay(&t.log.join("\n"))), seen);
+}
+
+#[test]
+fn a_chosen_model_and_effort_are_set_before_the_next_message() {
+    let options = |model: &str, effort: &str, efforts: &[&str]| {
+        let values = |all: &[&str]| all.iter().map(|v| json!({"value": v, "name": v})).collect::<Vec<_>>();
+        json!({"sessionId": "s", "configOptions": [
+            {"id": "model", "category": "model", "currentValue": model, "options": values(&["small", "big"])},
+            {"id": "reasoning", "category": "thought_level", "currentValue": effort, "options": values(efforts)},
+        ]})
+    };
+    let mut t = Talk::new("hermes", Mode::Ask, None);
+    let pick = Pick { model: Some("big".into()), effort: Some("max".into()) };
+    let out = t.acp.set_pick(&pick);
+    t.pass(out);
+    t.say("Halo");
+    t.ok(1, json!({"agentCapabilities": {}}));
+    // the small one cannot think that hard, the big one can
+    t.ok(2, options("small", "low", &["low"]));
+    assert_eq!(t.sent[2]["params"], json!({"sessionId": "s", "configId": "model", "value": "big"}));
+    t.ok(3, options("big", "low", &["low", "max"]));
+    assert_eq!(t.sent[3]["params"], json!({"sessionId": "s", "configId": "reasoning", "value": "max"}));
+    t.ok(4, options("big", "max", &["low", "max"]));
+    assert_eq!(t.methods()[4..], ["session/prompt"]);
+    assert_eq!(t.session.model, "big");
+
+    // chosen while it works: after this turn, and what it refuses stops nothing
+    let out = t.acp.set_pick(&Pick { model: Some("small".into()), effort: None });
+    t.pass(out);
+    t.say("Lagi");
+    assert_eq!(t.sent.len(), 5);
+    t.ok(5, json!({"stopReason": "end_turn"}));
+    assert_eq!(t.sent[5]["params"]["value"], "small");
+    t.hear(json!({"jsonrpc": "2.0", "id": 6, "error": {"code": -32603, "message": "no"}}));
+    assert_eq!(t.methods()[6..], ["session/prompt"]);
+    assert_eq!(t.session.model, "big");
 }

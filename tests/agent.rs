@@ -165,7 +165,7 @@ fn a_session_claude_forgot_starts_again() {
 #[test]
 fn claude_may_read_the_mobile_app_but_not_change_it() {
     let rules = |folder: &str| {
-        let cmd = studio::agent::by_id("claude").command("claude".into(), Path::new("/c"), Some(Path::new(folder)), "x", Mode::Edits, None);
+        let cmd = studio::agent::by_id("claude").command("claude".into(), &studio::agent::Start { root: Path::new("/c"), mobile: Some(Path::new(folder)), ep: "x", mode: Mode::Edits, pick: &Default::default(), resume: None });
         let at = cmd.args.iter().position(|a| a == "--settings").unwrap();
         let all: Value = serde_json::from_str(&cmd.args[at + 1]).unwrap();
         ["allow", "deny"].map(|k| all["permissions"][k][0].as_str().unwrap().to_string())

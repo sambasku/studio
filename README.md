@@ -122,6 +122,9 @@ Tombol kuning selalu langkah berikutnya, memakai skrip `engine/` yang sama denga
 
 Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau Claude butuh izin, pertanyaannya muncul di bawah. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto). Agent selain Claude bisa menjalankan perintah yang ia anggap aman tanpa bertanya, dan mode Auto-nya tidak memeriksa langkah berisiko.
 
+- **Model dan effort:** tombol di sebelah nama agent. Daftarnya ditanyakan ke program agent itu sendiri, pilihannya diingat per agent, dan berlaku juga di sesi yang sedang terbuka mulai pesan berikutnya. Effort hanya muncul kalau agent atau modelnya punya.
+- **Retry:** muncul di bawah giliran yang gagal atau dihentikan, untuk mengirim permintaan yang sama lagi. Nama agent di sebelahnya memulai sesi baru dengan agent itu dan permintaan yang sama. File yang sudah dibuat tetap ada.
+
 ![Izin](docs/permission.jpg)
 
 Sesi tersimpan di komputer ini, tidak ikut ke repo (di macOS: `~/Library/Application Support/SambasKu Studio/sessions`). Setelah aplikasi ditutup, pesan berikutnya melanjutkan sesi yang sama.
@@ -213,7 +216,7 @@ Membuat `SambasKu Studio Dev.app` di folder ini. Butuh Rust 1.99. Di Windows (de
 
 ### Rilis
 
-GitHub Actions menjalankan tes di setiap pull request. Push langsung ke `main` tidak dites, jadi perubahan sebaiknya lewat pull request. Tag `vX.Y.Z` menjalankan tes lagi dan membuat aplikasi untuk ketiga sistem; hasilnya ada di bagian Artifacts dan di halaman Releases. Untuk membuat rilis, naikkan `version` di `Cargo.toml`, push, lalu beri tag dengan versi yang sama:
+Pekerjaan masuk langsung ke `main`, yang tidak dites otomatis. Tes di ketiga sistem bisa dijalankan kapan saja dengan "Run workflow" di halaman Actions, dan selalu berjalan di pull request. Tag `vX.Y.Z` menjalankan tes lagi dan membuat aplikasi untuk ketiga sistem; hasilnya ada di bagian Artifacts dan di halaman Releases. Untuk membuat rilis, naikkan `version` di `Cargo.toml`, push, lalu beri tag dengan versi yang sama:
 
 ```bash
 git tag v0.2.0 && git push origin v0.2.0
@@ -223,6 +226,7 @@ git tag v0.2.0 && git push origin v0.2.0
 |---|---|
 | `src/episode.rs`, `needs.rs`, `assets.rs` | episode, daftar kebutuhan, memasukkan file |
 | `src/agent.rs`, `sessions.rs` | daftar agent, bicara dengan Claude, sesi yang disimpan |
+| `src/models.rs` | model dan effort yang ditawarkan tiap agent |
 | `src/acp.rs` | agent lain lewat [Agent Client Protocol](https://agentclientprotocol.com) |
 | `src/library.rs` | panduan, karakter, dan musik untuk semua episode |
 | `src/history.rs`, `git.rs` | riwayat perbaikan, pull dan push |

@@ -2,6 +2,7 @@
 mod agent_page;
 mod assets_page;
 mod library_page;
+mod model_page;
 mod motion;
 mod overview_page;
 mod production_page;
@@ -26,6 +27,7 @@ use gpui_component::input::{self, Input, InputEvent, InputState};
 use agent_page::{Live, Task};
 use script_page::{Doc, Opened};
 use library_page::Shelf;
+use model_page::Choosing;
 use settings_page::Prefs;
 use updates::Update;
 use std::cell::Cell;
@@ -183,6 +185,9 @@ pub struct Studio {
     shelf: Shelf,
     /// by episode
     agents: HashMap<String, Live>,
+    /// what each agent offers, by its id, as far as it was asked
+    menus: HashMap<&'static str, studio::models::Menu>,
+    choosing: Option<Choosing>,
     /// a program that waits for the person to sign in
     signing: Option<(usize, job::Running)>,
     /// how many programs of the agent were started
@@ -414,6 +419,8 @@ impl Studio {
             tools: vec![],
             shelf: Shelf::default(),
             agents: HashMap::new(),
+            menus: HashMap::new(),
+            choosing: None,
             signing: None,
             turns: 0,
             composer,
@@ -505,7 +512,7 @@ impl Studio {
                     pause = if pictures { video::PICTURE } else { SPIN };
                     let sound = s.player.as_ref().is_some_and(|p| !p.paused);
                     let video = pictures || s.video.as_ref().is_some_and(|v| v.playing());
-                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.agent_busy() || matches!(s.update, Update::Loading(..));
+                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.agent_busy() || matches!(s.update, Update::Loading(..)) || s.choosing.as_ref().is_some_and(Choosing::waits);
                     cx.notify();
                     s.drawing
                 });
@@ -1033,8 +1040,11 @@ impl Studio {
             // Escape goes back one step at a time
             return cx.notify();
         }
-        self.close_dialogs();
-        self.rename = None;
+        // it can lie over another dialog
+        if self.choosing.take().is_none() {
+            self.close_dialogs();
+            self.rename = None;
+        }
         self.focus.focus(window);
         cx.notify();
     }
@@ -1108,6 +1118,7 @@ impl Studio {
             .child(Input::new(&c.clue).h(px(32.)).text_size(px(13.)))
             .child(note(tip))
             .child(div().flex().flex_wrap().gap(px(2.)).children(self.agent_pills(cx)))
+            .child(div().flex().child(self.model_button("create-model", self.settings.agent, None, cx)))
             .child(
                 div()
                     .flex()
@@ -1459,6 +1470,7 @@ impl Render for Studio {
         } else {
             self.prefs.as_ref().filter(|_| !first).map(|p| fade(self.settings_dialog(p, cx), "settings-fade"))
         };
+        let choosing = self.choosing.as_ref().map(|c| fade(self.model_dialog(c, cx), "model-fade"));
         div()
             .key_context("Studio")
             .track_focus(&self.focus)
@@ -1542,6 +1554,7 @@ impl Render for Studio {
                     }),
             ))
             .children(viewer)
-            .children(dialog))
+            .children(dialog)
+            .children(choosing))
     }
 }

@@ -1,5 +1,6 @@
 //! What the app remembers between runs: where the content is and how the agent may work.
 use crate::agent::{self, Agent, Mode};
+use crate::models::Pick;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ pub struct Settings {
     pub agent: &'static Agent,
     /// what each agent may do without asking
     modes: BTreeMap<String, Mode>,
+    /// the model and the effort of each agent, where one was chosen
+    picks: BTreeMap<String, Pick>,
     /// a sound when long work is done
     pub sounds: bool,
 }
@@ -38,6 +41,7 @@ impl Settings {
             mobile: read["mobile"].as_str().map(PathBuf::from),
             agent: agent::by_id(read["agent"].as_str().unwrap_or_default()),
             modes,
+            picks: read["picks"].as_object().into_iter().flatten().map(|(id, v)| (id.clone(), Pick::read(v))).collect(),
             sounds: read["sounds"].as_bool().unwrap_or(true),
         }
     }
@@ -59,6 +63,14 @@ impl Settings {
         self.set_mode_of(self.agent, mode);
     }
 
+    pub fn pick_of(&self, agent: &Agent) -> Pick {
+        self.picks.get(agent.id).cloned().unwrap_or_default()
+    }
+
+    pub fn set_pick_of(&mut self, agent: &Agent, pick: Pick) {
+        self.picks.insert(agent.id.into(), pick);
+    }
+
     /// The folder of this file, for whatever else the app keeps.
     pub fn home(&self) -> &Path {
         self.file.parent().unwrap_or(Path::new("/"))
@@ -66,7 +78,8 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         let modes: BTreeMap<&String, &str> = self.modes.iter().map(|(id, m)| (id, m.id())).collect();
-        let body = json!({ "content": self.content, "mobile": self.mobile, "agent": self.agent.id, "modes": modes, "sounds": self.sounds });
+        let picks: BTreeMap<&String, Value> = self.picks.iter().map(|(id, p)| (id, p.write())).collect();
+        let body = json!({ "content": self.content, "mobile": self.mobile, "agent": self.agent.id, "modes": modes, "picks": picks, "sounds": self.sounds });
         fs::create_dir_all(self.home())?;
         crate::write_atomic(&self.file, (serde_json::to_string_pretty(&body)? + "\n").as_bytes())
     }
