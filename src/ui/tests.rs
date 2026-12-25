@@ -85,6 +85,20 @@ fn click(cx: &mut VisualTestContext, name: &'static str) {
     cx.simulate_click(p, Modifiers::none());
 }
 
+/// Click something that an opening panel may still be pushing along.
+fn click_at_rest(cx: &mut VisualTestContext, name: &'static str) {
+    let mut last = at(cx, name);
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(30));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if std::mem::replace(&mut last, at(cx, name)) == last {
+            return click(cx, name);
+        }
+    }
+    panic!("{name} does not come to rest");
+}
+
 fn drop_on(cx: &mut VisualTestContext, name: &'static str, files: &[PathBuf]) {
     let position = at(cx, name);
     // SAFETY: gpui only builds ExternalPaths from a real drag; it is a tuple struct around this one field
@@ -244,24 +258,25 @@ fn commands_run_fail_and_stop(cx: &mut TestAppContext) {
     let (studio, cx) = b.open(cx);
     click(cx, "tab-script");
     let key = ("27_acara".to_string(), Step::CheckScript);
-    click(cx, "check");
+    click_at_rest(cx, "check");
     wait(cx, &studio, |s| s.job.is_none());
     assert_eq!(studio.read_with(cx, |s, _| s.results.get(&key).copied()), Some(true));
     assert!(studio.read_with(cx, |s, _| s.log.iter().any(|l| l.as_ref() == "PASS")));
 
     fs::write(b.ep("27_acara").join("gagal"), "").unwrap();
-    click(cx, "check");
+    click_at_rest(cx, "check");
     wait(cx, &studio, |s| s.job.is_none());
     assert_eq!(studio.read_with(cx, |s, _| s.results.get(&key).copied()), Some(false));
 
     fs::remove_file(b.ep("27_acara").join("gagal")).unwrap();
     fs::write(b.ep("27_acara").join("lama"), "").unwrap();
-    click(cx, "check");
+    click_at_rest(cx, "check");
     let begin = Instant::now();
-    click(cx, "stop-log");
+    click_at_rest(cx, "stop-log");
     wait(cx, &studio, |s| s.job.is_none());
     assert!(begin.elapsed() < Duration::from_secs(5));
-    assert!(notice(cx, &studio).contains("stopped"));
+    let said = notice(cx, &studio);
+    assert!(said.contains("stopped"), "{said}");
 }
 
 #[gpui::test]
