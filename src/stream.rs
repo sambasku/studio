@@ -36,7 +36,7 @@ pub struct Info {
 
 pub fn probe(path: &Path) -> Result<Info, String> {
     let out = system::program("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height:stream_side_data=rotation", "-of", "json"])
+        .args(["-v", "error", "-show_format", "-show_streams", "-of", "json"])
         .arg(path)
         .output()
         .map_err(|e| format!("ffprobe: {e}"))?;

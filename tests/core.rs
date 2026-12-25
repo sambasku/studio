@@ -98,7 +98,7 @@ fn several_clips_go_to_asli_and_leave_the_narration_alone() {
     let t = tempfile::tempdir().unwrap();
     let dir = new_episode(t.path(), "25_tutur_adat");
     assets::import(&dir, &[drop_file(t.path(), "narasi.mp3", "utama")], None);
-    let clips = [drop_file(t.path(), "[warmly] Mur..._13:32:16.mp3", "a"), drop_file(t.path(), "b.mp3", "b")];
+    let clips = [drop_file(t.path(), "[warmly] Mur..._13-32-16.mp3", "a"), drop_file(t.path(), "b.mp3", "b")];
     let r = assets::import(&dir, &clips, None);
     assert_eq!((r.clips, r.narration), (2, None));
     let ep = load(&dir);

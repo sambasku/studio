@@ -395,6 +395,7 @@ fn a_sound_plays_pauses_and_jumps(cx: &mut TestAppContext) {
         studio.read_with(cx, |s, _| s.player.as_ref().map(|p| (p.paused, p.time().0.round() as u32)))
     };
     click(cx, "play-sunyi.wav");
+    wait(cx, &studio, |s| s.player.as_ref().is_some_and(|p| p.time().1 > 0.));
     assert_eq!(state(cx), Some((false, 0)));
     click(cx, "track");
     assert_eq!(state(cx), Some((false, 30)), "the middle of the bar is the middle of the sound");
