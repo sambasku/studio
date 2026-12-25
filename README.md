@@ -205,7 +205,7 @@ Membuat `SambasKu Studio Dev.app` di folder ini. Butuh Rust 1.99. Di Windows (de
 
 ### Rilis
 
-GitHub Actions menjalankan tes dan membuat aplikasi untuk ketiga sistem di setiap push ke `main`; hasilnya ada di bagian Artifacts. Untuk membuat rilis, naikkan `version` di `Cargo.toml`, push, lalu beri tag dengan versi yang sama:
+GitHub Actions menjalankan tes di setiap push ke `main` dan di pull request. Aplikasi untuk ketiga sistem hanya dibuat saat tag `vX.Y.Z`; hasilnya ada di bagian Artifacts dan di halaman Releases. Untuk membuat rilis, naikkan `version` di `Cargo.toml`, push, lalu beri tag dengan versi yang sama:
 
 ```bash
 git tag v0.2.0 && git push origin v0.2.0
