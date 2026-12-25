@@ -2,7 +2,7 @@
 //! commits a file that was not chosen, moves unsaved work out of the way without need, or forces a push.
 use crate::text::{count, fill, tr};
 use std::collections::HashSet;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, io};
@@ -219,6 +219,53 @@ pub fn commit(root: &Path, message: &str, paths: &[String]) -> Result<(), String
     // --only leaves what someone else has staged out of this commit
     run_on(root, &["commit", "--quiet", "--only", "--message", message], &names(chosen.iter().collect()))?;
     Ok(())
+}
+
+/// What a commit of these files would change, for somebody who writes its message. Long files are cut short.
+pub fn changes_text(root: &Path, paths: &[String]) -> String {
+    const NAMES: usize = 200;
+    const FILE: usize = 6_000;
+    const ALL: usize = 40_000;
+    let status = status(root).unwrap_or_default();
+    let chosen: Vec<&Change> = status.changes.iter().filter(|c| paths.contains(&c.path)).collect();
+    let recent = run(root, &["log", "-8", "--format=- %s"]).unwrap_or_default();
+    let mut text = format!("The latest commits:\n{recent}\nThe files:\n");
+    for c in chosen.iter().take(NAMES) {
+        let kind = if c.new { "new" } else if root.join(&c.path).exists() { "changed" } else { "deleted" };
+        text += &format!("- {} ({kind})\n", c.path);
+    }
+    if chosen.len() > NAMES {
+        text += &format!("- and {} more\n", chosen.len() - NAMES);
+    }
+    for c in &chosen {
+        if text.len() > ALL {
+            text += "\n(the rest is left out)\n";
+            break;
+        }
+        let body = if c.new { beginning(&root.join(&c.path), FILE) } else { run(root, &["diff", "--no-ext-diff", "--no-color", "HEAD", "--", &c.path]).ok() };
+        let Some(body) = body.filter(|b| !b.trim().is_empty()) else { continue };
+        let cut = body.char_indices().nth(FILE).map_or(body.len(), |(i, _)| i);
+        let more = if cut < body.len() { "\n(cut short)" } else { "" };
+        text += &format!("\n=== {}\n{}{more}\n", c.path, &body[..cut]);
+    }
+    text
+}
+
+/// The first characters of a text file; nothing for a picture or a recording.
+fn beginning(path: &Path, most: usize) -> Option<String> {
+    let mut start = vec![];
+    // one character takes up to four bytes, and one more tells that there is more
+    fs::File::open(path).ok()?.take(4 * (most as u64 + 1)).read_to_end(&mut start).ok()?;
+    match String::from_utf8(start) {
+        Ok(t) => Some(t),
+        // the last character may be cut in two
+        Err(e) if e.utf8_error().error_len().is_none() => {
+            let whole = e.utf8_error().valid_up_to();
+            Some(String::from_utf8_lossy(&e.as_bytes()[..whole]).into_owned())
+        }
+        Err(_) => None,
+    }
+    .filter(|t| !t.contains('\0'))
 }
 
 /// Publish existing commits without pulling or staging working files.

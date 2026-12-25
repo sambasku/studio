@@ -176,7 +176,7 @@ Kalau aplikasinya berhenti mendadak, trace-nya disimpan dan ditawarkan saat dibu
 Di bawah daftar episode, pilih Pull (⇧⌘L) untuk mengambil perubahan atau buka dialog Git (⇧⌘P).
 
 - **Sync** mengambil perubahan lalu mengirim commit lokal. File yang belum kamu commit tetap di komputer.
-- **Commit** menyimpan perubahan yang dicentang secara lokal. Pilih Generate untuk membuat pesan atau tulis sendiri, lalu tekan Enter.
+- **Commit** menyimpan perubahan yang dicentang secara lokal. Kolom pesannya mulai tiga baris dan ikut meninggi. Enter untuk commit, Shift+Enter untuk baris baru. **Generate** menyuruh agent yang kamu pilih di Settings menulis judul dan isinya dari perubahan yang dicentang (Claude memakai Haiku supaya cepat dan hemat). Kalau agent-nya gagal atau kena limit, pesannya berisi daftar file. Baca dulu sebelum commit.
 - **Push** mengirim commit lokal tanpa menarik perubahan. Kalau cabang tujuan sudah lebih maju, gunakan Sync.
 
 Studio tidak pernah melakukan force push.

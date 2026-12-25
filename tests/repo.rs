@@ -238,3 +238,21 @@ fn work_that_goes_on_only_holds_back_what_would_change_its_files() {
     assert!(!p.here.join("lain.md").exists());
     assert_eq!(git::pull(&p.here, false), Ok(1));
 }
+
+#[test]
+fn who_writes_the_message_gets_the_chosen_changes() {
+    let p = pair();
+    write(&p.here, "videos/27_acara/narasi.md", "dua\n");
+    write(&p.here, "videos/27_acara/panjang.txt", &"é".repeat(9000));
+    write(&p.here, "videos/27_acara/input/a.png", "x\0y");
+    write(&p.here, "lain.md", "not chosen\n");
+    fs::remove_file(p.here.join("notes.md")).unwrap();
+    let paths = ["videos/27_acara/narasi.md", "videos/27_acara/panjang.txt", "videos/27_acara/input/a.png", "notes.md"].map(String::from);
+    let text = git::changes_text(&p.here, &paths);
+    for part in ["- Start\n", "narasi.md (changed)", "a.png (new)", "notes.md (deleted)", "-satu\n+dua", "(cut short)"] {
+        assert!(text.contains(part), "{part} is missing in {text}");
+    }
+    assert!(!text.contains("lain.md") && !text.contains("=== videos/27_acara/input/a.png") && text.chars().count() < 8000);
+    assert_eq!(studio::agent::commit_message("Here:\n```text\nA\n\nB\n```").as_deref(), Some("A\n\nB"));
+    assert_eq!(studio::agent::commit_message(" \n"), None);
+}

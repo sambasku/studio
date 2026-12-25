@@ -648,6 +648,11 @@ fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
     for id in ["26_kata", "27_acara"] {
         fs::write(b.ep(id).join("caption.txt"), "Baru\n").unwrap();
     }
+    // where an agent writes messages; outside of the content when it is not a test
+    let folder = b.root().join("commit");
+    fs::create_dir(&folder).unwrap();
+    fs::copy(b.root().join("stream"), folder.join("stream")).unwrap();
+    fs::write(b.root().join(".git/info/exclude"), "commit/\n").unwrap();
     let (studio, cx) = b.open(cx);
     wait(cx, &studio, |s| s.git.as_ref().is_some_and(|g| g.changes.len() == 2));
     click(cx, "push");
@@ -660,14 +665,39 @@ fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
     click(cx, "tick-all");
     assert_eq!(chosen(cx).unwrap().len(), 2);
     click(cx, "summary");
+    let written = |s: &Studio| s.send.as_ref().is_some_and(|d| d.writing.is_none());
+    wait(cx, &studio, written);
+    // this agent wants to do more, so the files are listed instead
+    assert!(notice(cx, &studio).contains(tr("sync.asked")));
     let message = studio.read_with(cx, |s, _| s.send.as_ref().unwrap().message.clone());
     assert!(message.read_with(cx, |i, _| i.value().contains("26_kata")));
+
+    let stream = [
+        r#"{"jsonrpc":"2.0","id": 1,"result":{"agentCapabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","id": 2,"result":{"sessionId":"c"}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"```\nAdd two captions\n\nBoth say Baru.\n```"}}}}"#,
+        r#"{"jsonrpc":"2.0","id": 3,"result":{"stopReason":"end_turn"}}"#,
+    ];
+    fs::write(folder.join("stream"), stream.join("\n")).unwrap();
+    studio.update(cx, |s, _| s.settings.agent = studio::agent::by_id("hermes"));
+    click(cx, "summary");
+    wait(cx, &studio, written);
+    assert_eq!(message.read_with(cx, |i, _| i.value()).as_str(), "Add two captions\n\nBoth say Baru.");
+    let heard = fs::read_to_string(folder.join("heard")).unwrap();
+    assert!(heard.contains("- videos/26_kata/caption.txt (new)") && heard.contains("- Start") && heard.contains("caption.txt\\nBaru"));
+    click(cx, "group-26_kata");
+    assert_eq!(message.read_with(cx, |i, _| i.value()).as_str(), "", "it was about both");
+    click(cx, "group-26_kata");
+    fs::remove_file(folder.join("stream")).unwrap();
+    studio.update(cx, |s, _| s.settings.agent = studio::agent::by_id("claude"));
+
     message.update_in(cx, |i, window, cx| i.set_value("Custom", window, cx));
     click(cx, "group-26_kata");
     assert_eq!(message.read_with(cx, |i, _| i.value()).as_str(), "Custom");
     click(cx, "tick-all");
-    click(cx, "summary");
     click(cx, "group-26_kata");
+    message.update_in(cx, |i, window, cx| i.set_value("", window, cx));
+    cx.run_until_parked();
     // an agent that is at work keeps nobody from a commit or a push
     studio.update(cx, |s, cx| {
         s.new_live("27_acara");
@@ -684,7 +714,7 @@ fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
     wait(cx, &studio, |s| s.syncing.is_none() && s.git.as_ref().is_some_and(|g| g.changes.len() == 1));
     assert_eq!(notice(cx, &studio), tr("sync.sent"));
     let sent = git(&["log", "-1", "--name-only", "--format=%s", "origin/main"]);
-    assert_eq!(sent, "Update 27_acara (caption.txt)\n\nvideos/27_acara/caption.txt");
+    assert_eq!(sent, "Update 27_acara\n\nvideos/27_acara/caption.txt");
 }
 
 fn write_to_agent(cx: &mut VisualTestContext, studio: &Entity<Studio>, text: &str) {

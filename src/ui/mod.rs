@@ -560,7 +560,7 @@ impl Studio {
                     pause = if pictures { video::PICTURE } else { SPIN };
                     let sound = s.player.as_ref().is_some_and(|p| !p.paused);
                     let video = pictures || s.video.as_ref().is_some_and(|v| v.playing());
-                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.agent_busy() || matches!(s.update, Update::Loading(..)) || s.choosing.as_ref().is_some_and(Choosing::waits);
+                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.send.as_ref().is_some_and(|d| d.writing.is_some()) || s.agent_busy() || matches!(s.update, Update::Loading(..)) || s.choosing.as_ref().is_some_and(Choosing::waits);
                     cx.notify();
                     s.drawing
                 });

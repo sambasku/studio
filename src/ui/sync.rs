@@ -2,19 +2,64 @@
 use super::theme::*;
 use super::widgets::*;
 use super::*;
+use futures::future::{Either, select};
+use studio::agent::{Item, Mode, Session, Start};
 use studio::git::{self, Change};
+use studio::models::Pick;
 use studio::text::{count, fill, tr};
 
 /// How often the folder is compared with git, and with GitHub.
 pub const LOOK: Duration = Duration::from_secs(5);
 pub const FETCH: Duration = Duration::from_secs(300);
 
+/// The lines the message shows when it is empty, and at most before it scrolls.
+const MESSAGE: (usize, usize) = (3, 10);
+/// How long to wait for a message from the agent.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// Ask an agent one thing and take its answer. It is refused everything else.
+async fn answer(
+    mut run: job::Running,
+    mut events: futures::channel::mpsc::UnboundedReceiver<job::Event>,
+    mut bridge: Option<studio::acp::Acp>,
+    prompt: &str,
+) -> Result<String, String> {
+    use futures::StreamExt as _;
+    let mut session = Session::default();
+    let line = session.say("", prompt);
+    let mut say = |lines: Vec<String>| lines.iter().try_for_each(|l| run.say(l)).map_err(|e| e.to_string());
+    say(bridge.as_mut().map_or_else(|| vec![line.clone()], |b| b.tell(&line).agent))?;
+    while let Some(event) = events.next().await {
+        let job::Event::Line(line) = event else { break };
+        let (to_agent, heard) = match &mut bridge {
+            Some(b) => {
+                let out = b.read(&line);
+                (out.agent, out.session)
+            }
+            None => (studio::agent::no_answer(&line).into_iter().collect(), vec![line]),
+        };
+        say(to_agent)?;
+        for l in &heard {
+            session.read(l);
+        }
+        if !session.asks.is_empty() {
+            return Err(tr("sync.asked").into());
+        }
+        if let Some(Item::Ended { ok, why, .. }) = session.items.last() {
+            let said = session.items.iter().rev().find_map(|i| if let Item::Said(t) = i { studio::agent::commit_message(t) } else { None });
+            return said.filter(|_| *ok).ok_or_else(|| if why.is_empty() { tr("model.slow").into() } else { why.clone() });
+        }
+    }
+    Err(tr("model.slow").into())
+}
+
 pub struct Send {
     pub(super) message: Entity<InputState>,
     generated: Option<String>,
     /// episodes and folders that go along
     pub chosen: HashSet<String>,
-    _sub: Subscription,
+    /// an agent writes the message, since then; dropping it closes the agent
+    pub(super) writing: Option<(Instant, gpui::Task<()>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -129,14 +174,9 @@ impl Studio {
         let mine = |c: &&Change| Some(c.group()) == self.selected.as_deref();
         let chosen: HashSet<String> = status.changes.iter().find(mine).map(|c| c.group().to_string()).into_iter().collect();
         self.close_dialogs();
-        let message = cx.new(|cx| InputState::new(window, cx));
+        let message = cx.new(|cx| InputState::new(window, cx).auto_grow(MESSAGE.0, MESSAGE.1).placeholder(tr("sync.message")));
         message.update(cx, |i, cx| i.focus(window, cx));
-        let sub = cx.subscribe_in(&message, window, |s, _, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => s.commit(window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        });
-        self.send = Some(Send { message, generated: None, chosen, _sub: sub });
+        self.send = Some(Send { message, generated: None, chosen, writing: None });
         cx.notify();
     }
 
@@ -177,6 +217,62 @@ impl Studio {
         all.iter().filter(|(name, _)| chosen.contains(name)).map(one).collect::<Vec<_>>().join("; ")
     }
 
+    /// Let the agent write the message from what the ticked files change. It gets the text of the changes in an empty
+    /// folder, so it has nothing to look for and nothing to break.
+    fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.settings.agent;
+        let folder = self.settings.home().join("commit");
+        let ready = std::fs::create_dir_all(&folder).is_ok();
+        let (Some(program), Some(root), true) = (self.program_of(agent), self.root.clone(), ready) else {
+            return self.write_summary(window, cx);
+        };
+        let (Some(send), Some(status)) = (&self.send, &self.git) else { return };
+        let paths: Vec<String> = status.changes.iter().filter(|c| send.chosen.contains(c.group())).map(|c| c.path.clone()).collect();
+        let before = send.message.read(cx).value();
+        // a small job for a small model, where the agent has one that is always there
+        let pick = if agent.checks() { Pick { model: Some("haiku".into()), effort: None } } else { self.settings.pick_of(agent) };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let prompt = cx.background_executor().spawn(async move { studio::agent::commit_prompt(&git::changes_text(&root, &paths)) }).await;
+            let start = Start { root: &folder, main: None, mobile: None, ep: studio::agent::COMMIT, mode: Mode::Ask, pick: &pick, resume: None };
+            let written = match job::talk(&agent.command(program, &start)) {
+                Err(e) => Err(e.to_string()),
+                Ok((run, events)) => {
+                    let answer = std::pin::pin!(answer(run, events, agent.bridge(&start), &prompt));
+                    match select(answer, cx.background_executor().timer(PATIENCE)).await {
+                        Either::Left((written, _)) => written,
+                        Either::Right(_) => Err(tr("model.slow").into()),
+                    }
+                }
+            };
+            let _ = this.update_in(cx, |s, window, cx| {
+                let Some(send) = &mut s.send else { return };
+                send.writing = None;
+                cx.notify();
+                // what the person wrote in the meantime stays
+                if send.message.read(cx).value() != before {
+                    return;
+                }
+                match written {
+                    Ok(text) => {
+                        send.generated = Some(text.clone());
+                        send.message.update(cx, |i, cx| i.set_value(text, window, cx));
+                    }
+                    Err(why) => {
+                        log::warn!("no commit message from {}: {why}", agent.name);
+                        s.write_summary(window, cx);
+                        s.tell(fill("sync.no_message", &[("agent", agent.name), ("why", &why)]), true, window, cx);
+                    }
+                }
+            });
+        });
+        if let Some(send) = &mut self.send {
+            send.writing = Some((Instant::now(), task));
+        }
+        self.keep_drawing(cx);
+        cx.notify();
+    }
+
+    /// The same without an agent: the names of the files.
     fn write_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(send), Some(status)) = (&mut self.send, &self.git) else { return };
         let text = Self::summary(&status.changes, &send.chosen);
@@ -186,11 +282,12 @@ impl Studio {
     }
 
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(send) = &mut self.send
-            && let Some(previous) = send.generated.take()
-            && send.message.read(cx).value().as_str() == previous
-        {
-            self.write_summary(window, cx);
+        if let Some(send) = &mut self.send {
+            // it would be about other files
+            send.writing = None;
+            if send.generated.take().is_some_and(|text| send.message.read(cx).value().as_str() == text) {
+                send.message.update(cx, |i, cx| i.set_value("", window, cx));
+            }
         }
         cx.notify();
     }
@@ -314,6 +411,7 @@ impl Studio {
     }
 
     pub(super) fn send_dialog(&self, send: &Send, cx: &mut Context<Self>) -> Stateful<Div> {
+        let studio = cx.weak_entity();
         let status = self.git.clone().unwrap_or_default();
         let picked = status.changes.iter().filter(|c| send.chosen.contains(c.group())).count();
         let rows = groups(&status.changes).into_iter().enumerate().map(|(i, (name, list))| {
@@ -410,14 +508,24 @@ impl Studio {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(div().flex_1().min_w_0().child(
-                                    Input::new(&send.message).prefix(icon("commit", 13., DIM)).h(px(28.)).text_size(px(12.5)),
-                                ))
-                                .child(
-                                    button("summary", tr("sync.summary"), Some("spark"), Look::Plain)
-                                        .tip(tr("sync.summary.tip"))
-                                        .click(cx.listener(|s, _, window, cx| s.write_summary(window, cx))),
-                                ),
+                                .child(icon("commit", 13., DIM))
+                                .child(div().flex_1().min_w_0().child(note(tr("sync.message.keys")).one_line()))
+                                .children(send.writing.as_ref().map(|(since, _)| spinner(12., *since)))
+                                .child(match &send.writing {
+                                    Some(_) => button("stop-summary", tr("sync.summary.stop"), None, Look::Quiet).click(cx.listener(|s, _, _, cx| {
+                                        if let Some(send) = &mut s.send {
+                                            send.writing = None;
+                                        }
+                                        cx.notify();
+                                    })),
+                                    None => button("summary", tr("sync.summary"), Some("spark"), Look::Plain)
+                                        .tip(fill("sync.summary.tip", &[("agent", self.settings.agent.name)]))
+                                        .click(cx.listener(|s, _, window, cx| s.write_message(window, cx))),
+                                }),
+                        )
+                        .child(
+                            writing(&send.message, move |window, cx| studio.update(cx, |s, cx| s.commit(window, cx)).unwrap_or_default())
+                                .debug_selector(|| "commit-message".into()),
                         )
                         .when(send.message.read(cx).value().trim().is_empty(), |d| {
                             d.child(note(fill("sync.usual", &[("message", &self.usual_message(&send.chosen))])))
