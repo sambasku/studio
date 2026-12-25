@@ -59,7 +59,7 @@ Folder kontennya tetap satu kalau alamatnya sama. Untuk mencoba hal yang berisik
 - **Content folder:** folder repo konten di komputer ini. Bisa diganti kapan saja.
 - **Repository:** alamat repo tujuan pull dan push.
 - **Mobile app:** folder kode aplikasi mobile, tempat agent mencari teks, warna, dan layar aplikasi tanpa mengubahnya. Kalau tidak dipilih, dipakai folder `mobile` di sebelah folder konten. Yang dibaca adalah branch yang sedang aktif di folder itu.
-- **Agent:** Claude, OpenCode, Cursor, atau Hermes, asal program baris perintahnya terpasang dan sudah login. Pilihan ini untuk sesi baru; sesi yang sudah berjalan tetap dengan agent-nya. Mode izin diingat per agent. Login `cursor-agent` terpisah dari login di aplikasi Cursor; kalau belum login, tombol **Sign in** muncul di tab Agent dan membuka browser.
+- **Agent:** Claude, Codex, OpenCode, Cursor, atau Hermes, asal program baris perintahnya terpasang dan sudah login. Pilihan ini untuk sesi baru; sesi yang sudah berjalan tetap dengan agent-nya. Mode izin diingat per agent. Login `cursor-agent` terpisah dari login di aplikasi Cursor; kalau belum login, tombol **Sign in** muncul di tab Agent dan membuka browser. Codex dari aplikasi ChatGPT di Mac terdeteksi sendiri; ia membaca file di dalam sandbox tanpa bertanya, dan minta izin untuk setiap perubahan.
 - **Permission:** `Ask` bertanya sebelum mengubah file atau menjalankan perintah, `Edits` hanya bertanya untuk perintah, `Auto` bekerja sendiri dan langkah berisiko tetap dicek dulu.
 - **Sounds:** suara pendek saat video selesai dirender, narasi selesai, revisi naskah selesai, atau ada yang gagal. Bisa dimatikan.
 - **Problem report:** lihat bagian [Kalau ada masalah](#kalau-ada-masalah).
@@ -128,6 +128,7 @@ Tombol kuning selalu langkah berikutnya, memakai skrip `engine/` yang sama denga
 Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau Claude butuh izin, pertanyaannya muncul di bawah. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto). Agent selain Claude bisa menjalankan perintah yang ia anggap aman tanpa bertanya, dan mode Auto-nya tidak memeriksa langkah berisiko.
 
 - **Model dan effort:** tombol di sebelah nama agent. Daftarnya ditanyakan ke program agent itu sendiri, pilihannya diingat per agent, dan berlaku juga di sesi yang sedang terbuka mulai pesan berikutnya. Effort hanya muncul kalau agent atau modelnya punya.
+- **Pesan panjang:** kolomnya ikut meninggi. Enter mengirim, Shift+Enter membuat baris baru.
 - **Retry:** muncul di bawah giliran yang gagal atau dihentikan, untuk mengirim permintaan yang sama lagi. Nama agent di sebelahnya memulai sesi baru dengan agent itu dan permintaan yang sama. File yang sudah dibuat tetap ada.
 
 ![Izin](docs/permission.jpg)
@@ -232,6 +233,7 @@ git tag v0.2.0 && git push origin v0.2.0
 | `src/episode.rs`, `needs.rs`, `assets.rs` | episode, daftar kebutuhan, memasukkan file |
 | `src/agent.rs`, `sessions.rs` | daftar agent, bicara dengan Claude, sesi yang disimpan |
 | `src/models.rs` | model dan effort yang ditawarkan tiap agent |
+| `src/codex.rs` | menerjemahkan `codex app-server` ke protokol yang sama |
 | `src/acp.rs` | agent lain lewat [Agent Client Protocol](https://agentclientprotocol.com) |
 | `src/library.rs` | panduan, karakter, dan musik untuk semua episode |
 | `src/history.rs`, `git.rs` | riwayat perbaikan, pull dan push |

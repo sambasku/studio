@@ -68,7 +68,13 @@ mod tests {
         b
     }
 
+    // one test, because AppKit does not like two threads at its pasteboards at once
     #[test]
+    fn files_then_pictures_and_never_text() {
+        files_copied_in_finder();
+        image_data_and_plain_text();
+    }
+
     fn files_copied_in_finder() {
         let b = board();
         let url = NSURL::fileURLWithPath(&NSString::from_str("/tmp/Layar satu [1].png"));
@@ -80,7 +86,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn image_data_and_plain_text() {
         let b = board();
         // SAFETY: AppKit's constant type name

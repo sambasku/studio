@@ -571,6 +571,31 @@ fn a_new_episode_that_failed_can_be_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_sends_and_shift_enter_begins_a_line(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    click(cx, "tab-agent");
+    let height = |cx: &mut VisualTestContext| cx.debug_bounds("composer").unwrap().size.height;
+    let one = height(cx);
+    studio.update_in(cx, |s, window, cx| s.composer.update(cx, |i, cx| i.focus(window, cx)));
+    cx.simulate_input("satu");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("dua");
+    cx.run_until_parked();
+    assert_eq!(studio.read_with(cx, |s, cx| s.composer.read(cx).value().to_string()), "satu\ndua");
+    assert!(height(cx) > one);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let asked = studio.read_with(cx, |s, _| s.agents["27_acara"].session.asked.clone());
+    assert_eq!(asked, [("satu\ndua".to_string(), "satu\ndua".to_string())]);
+    assert_eq!(height(cx), one, "empty and small again");
+    // a long line goes on below instead of out of sight
+    studio.update_in(cx, |s, window, cx| s.composer.update(cx, |i, cx| i.set_value("kata ".repeat(120), window, cx)));
+    cx.run_until_parked();
+    assert!(height(cx) > one * 2.);
+}
+
+#[gpui::test]
 fn without_content_the_app_asks_for_the_folder(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open_first(None, cx);

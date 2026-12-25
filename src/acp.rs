@@ -1,8 +1,9 @@
 //! Agents that speak the Agent Client Protocol (agentclientprotocol.com), JSON-RPC over one line each: OpenCode, Cursor,
-//! Hermes. This translates both directions to the lines of `claude -p`, so the session, its log and the page know
+//! Hermes, and Codex through `codex`. This translates both directions to the lines of `claude -p`, so the session, its log and the page know
 //! only one language. It is also where permissions are decided: these agents are always made to ask, and the mode
 //! says which questions reach the person.
 use crate::agent::{Agent, Mode, Start, scope};
+use crate::codex::Codex;
 use crate::models::{Menu, Pick};
 use crate::text::{fill, tr};
 use serde_json::{Map, Value, json};
@@ -61,6 +62,8 @@ struct Waiting {
 
 pub struct Acp {
     agent: &'static Agent,
+    /// stands between this and an agent with yet another protocol
+    codex: Option<Codex>,
     root: PathBuf,
     /// the code of the mobile app, only to look at
     mobile: Option<PathBuf>,
@@ -104,6 +107,7 @@ impl Acp {
         let Start { root, mobile, ep, mode, pick, resume } = *start;
         Self {
             agent,
+            codex: agent.is_codex().then(Codex::default),
             root: root.into(),
             mobile: mobile.map(PathBuf::from),
             ep: ep.into(),
@@ -134,13 +138,65 @@ impl Acp {
 
     /// One line the session has for the agent.
     pub fn tell(&mut self, line: &str) -> Out {
+        let out = self.told(line);
+        self.through(out)
+    }
+
+    /// Open a session without saying anything yet.
+    pub fn begin(&mut self) -> Out {
+        let out = self.hello();
+        self.through(out)
+    }
+
+    /// Another model or effort, from the next message on.
+    pub fn set_pick(&mut self, pick: &Pick) -> Out {
+        let out = self.picked(pick);
+        self.through(out)
+    }
+
+    /// One line of its output.
+    pub fn read(&mut self, line: &str) -> Out {
+        let Some(codex) = &mut self.codex else { return self.heard(line) };
+        let both = codex.read(line);
+        let mut out = Out { agent: both.agent, session: vec![] };
+        self.back(both.app, &mut out);
+        out
+    }
+
+    /// What is meant for the agent, in its own language.
+    fn through(&mut self, mut out: Out) -> Out {
+        if self.codex.is_some() {
+            let lines = std::mem::take(&mut out.agent);
+            self.on(lines, &mut out);
+        }
+        out
+    }
+
+    fn on(&mut self, lines: Vec<String>, out: &mut Out) {
+        for line in lines {
+            let Some(codex) = &mut self.codex else { return };
+            let both = codex.tell(&line);
+            out.agent.extend(both.agent);
+            self.back(both.app, out);
+        }
+    }
+
+    fn back(&mut self, lines: Vec<String>, out: &mut Out) {
+        for line in lines {
+            let next = self.heard(&line);
+            out.session.extend(next.session);
+            self.on(next.agent, out);
+        }
+    }
+
+    fn told(&mut self, line: &str) -> Out {
         let mut out = Out::default();
         let o: Value = serde_json::from_str(line).unwrap_or_default();
         match o["type"].as_str().unwrap_or_default() {
             "user" => {
                 self.queue.push_back(o["message"]["content"].as_str().unwrap_or_default().into());
                 match self.phase {
-                    Phase::Fresh => out = self.begin(),
+                    Phase::Fresh => out = self.hello(),
                     Phase::Closed => self.open(&mut out),
                     Phase::Ready => self.next_prompt(&mut out),
                     Phase::Opening => {}
@@ -172,8 +228,7 @@ impl Acp {
         out
     }
 
-    /// Open a session without saying anything yet.
-    pub fn begin(&mut self) -> Out {
+    fn hello(&mut self) -> Out {
         let mut out = Out::default();
         self.phase = Phase::Opening;
         let can = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
@@ -182,8 +237,7 @@ impl Acp {
         out
     }
 
-    /// Another model or effort, from the next message on.
-    pub fn set_pick(&mut self, pick: &Pick) -> Out {
+    fn picked(&mut self, pick: &Pick) -> Out {
         let mut out = Out::default();
         self.pick = pick.clone();
         self.refused.clear();
@@ -259,8 +313,7 @@ impl Acp {
 
     // ------------------------------------------------------------ from the agent
 
-    /// One line of its output.
-    pub fn read(&mut self, line: &str) -> Out {
+    fn heard(&mut self, line: &str) -> Out {
         let mut out = Out::default();
         let o: Value = serde_json::from_str(line).unwrap_or_default();
         if o["jsonrpc"] != "2.0" {

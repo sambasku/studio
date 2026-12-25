@@ -4,6 +4,7 @@ pub mod acp;
 pub mod agent;
 pub mod assets;
 pub mod chime;
+pub mod codex;
 pub mod episode;
 pub mod git;
 pub mod history;

@@ -438,12 +438,12 @@ impl Studio {
         self.ask_agent(&text.clone(), text, window, cx);
     }
 
-    pub(super) fn listen_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn listen_composer(&mut self, cx: &mut Context<Self>) {
         let input = self.composer.clone();
-        self._subs.push(cx.subscribe_in(&input, window, |s, _, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => s.send_composer(window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        self._subs.push(cx.subscribe(&input, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
         }));
     }
 
@@ -829,22 +829,26 @@ impl Studio {
         let busy = live.is_some_and(|l| l.session.busy);
         let empty = self.composer.read(cx).value().trim().is_empty();
         div()
-            .h(px(FOOTER))
+            .debug_selector(|| "composer".into())
+            .min_h(px(FOOTER))
+            .py(px(6.))
             .px(px(20.))
             .flex()
             .flex_none()
-            .items_center()
+            // the buttons stay with the last line
+            .items_end()
             .gap(px(8.))
             .border_t_1()
             .border_color(rgb(LINE))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.composer).h(px(28.)).text_size(px(12.5))))
+            .child(div().flex_1().min_w_0().child(writing(&self.composer, done(cx, Self::send_composer))))
             .when(busy, |d| {
-                d.child(button("stop-agent", tr("agent.stop"), Some("stop"), Look::Plain).click(cx.listener(|s, _, _, cx| {
+                d.child(button("stop-agent", tr("agent.stop"), Some("stop"), Look::Plain).mb(px(7.)).click(cx.listener(|s, _, _, cx| {
                     s.stop_agent(cx)
                 })))
             })
             .child(
                 button("send-agent", tr("agent.send"), Some("sent"), Look::Main)
+                    .mb(px(7.))
                     .click_if(!empty && self.program_of(self.agent_here()).is_some(), cx.listener(|s, _, window, cx| s.send_composer(window, cx))),
             )
     }

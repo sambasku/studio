@@ -28,6 +28,8 @@ enum Speaks {
         /// how it signs in with what its own program remembers, for one that wants to be told
         login: Option<&'static str>,
     },
+    /// `codex app-server`, see `codex`
+    Codex,
 }
 
 const fn acp(id: &'static str, name: &'static str, program: &'static str, args: &'static [&'static str]) -> Agent {
@@ -52,8 +54,9 @@ pub struct Start<'a> {
 }
 
 /// The first one is the default. Another agent with the Agent Client Protocol is one more line.
-pub static AGENTS: [Agent; 4] = [
+pub static AGENTS: [Agent; 5] = [
     Agent { id: "claude", name: "Claude", program: "claude", speaks: Speaks::Claude },
+    Agent { id: "codex", name: "Codex", program: "codex", speaks: Speaks::Codex },
     Agent {
         speaks: Speaks::Acp { args: &["acp"], env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ASKS)], login: None },
         ..acp("opencode", "OpenCode", "opencode", &[])
@@ -119,7 +122,8 @@ impl Mode {
 impl Agent {
     /// The program on this computer, or None when it is not installed.
     pub fn find(&self) -> Option<PathBuf> {
-        crate::system::find(self.program)
+        let found = crate::system::find(self.program);
+        if self.is_codex() { found.or_else(in_chatgpt) } else { found }
     }
 
     /// Whether its Auto mode still checks what is risky. The others just go on.
@@ -142,7 +146,12 @@ impl Agent {
         match self.speaks {
             Speaks::Claude => None,
             Speaks::Acp { login, .. } => login,
+            Speaks::Codex => Some("chatgpt"),
         }
+    }
+
+    pub fn is_codex(&self) -> bool {
+        matches!(self.speaks, Speaks::Codex)
     }
 
     /// What stands between the session and an agent with another protocol.
@@ -154,6 +163,9 @@ impl Agent {
         let Start { root, mobile, ep, mode, pick, resume } = *start;
         if let Speaks::Acp { args, env, .. } = self.speaks {
             return Cmd { program, args: args.iter().map(|a| a.to_string()).collect(), cwd: root.into(), env: env.to_vec() };
+        }
+        if self.is_codex() {
+            return Cmd { program, args: vec!["app-server".into()], cwd: root.into(), env: vec![] };
         }
         let mut args: Vec<String> = [
             "-p",
@@ -186,6 +198,13 @@ impl Agent {
         }
         Cmd { program, args, cwd: root.into(), env: vec![] }
     }
+}
+
+/// The ChatGPT app on a Mac brings Codex along without putting it on the PATH.
+fn in_chatgpt() -> Option<PathBuf> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let inside = "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+    [Path::new("/").join(inside), home.join(inside)].into_iter().find(|p| crate::system::MAC && p.is_file())
 }
 
 /// Claude's rules for a folder outside the content: read it without asking, change nothing in it.

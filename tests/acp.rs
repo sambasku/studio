@@ -7,6 +7,8 @@ use studio::agent::{Item, Mode, Session, Sort, Start, Work, by_id, keep, told};
 use studio::models::Pick;
 use studio::text::tr;
 
+/// Codex in its own protocol, asked to read a file, change it and run a command.
+const CODEX: &str = include_str!("codex.jsonl");
 const STREAM: &str = include_str!("acp.jsonl");
 
 /// A session with its translator, and everything that went to the agent and to the log.
@@ -319,4 +321,81 @@ fn a_chosen_model_and_effort_are_set_before_the_next_message() {
     t.hear(json!({"jsonrpc": "2.0", "id": 6, "error": {"code": -32603, "message": "no"}}));
     assert_eq!(t.methods()[6..], ["session/prompt"]);
     assert_eq!(t.session.model, "big");
+}
+
+#[test]
+fn codex_reads_like_any_other() {
+    let mut t = Talk::new("codex", Mode::Edits, None);
+    t.say("Ganti dua");
+    let mut lines = CODEX.lines();
+    for line in lines.by_ref() {
+        t.hear(line);
+        if line.contains("commandExecution/requestApproval") {
+            break;
+        }
+    }
+    let sent: Vec<&str> = t.sent.iter().map(|m| m["method"].as_str().unwrap_or("answer")).collect();
+    // changing a file of the episode is what this mode allows; running something is not
+    assert_eq!(sent, ["initialize", "initialized", "account/read", "model/list", "thread/start", "turn/start", "answer"]);
+    assert_eq!(t.sent[6], json!({"id": 0, "result": {"decision": "accept"}}));
+    let start = &t.sent[4]["params"];
+    assert_eq!((&start["sandbox"], &start["approvalPolicy"], &start["cwd"]), (&json!("read-only"), &json!("on-request"), &json!("/content")));
+    assert_eq!(t.session.asks.len(), 1);
+    assert_eq!(t.session.asks[0].tool.input["command"], "touch baru.txt && wc -l notes.md");
+    let no = t.session.deny(0).unwrap();
+    let out = t.acp.tell(&no);
+    t.pass(out);
+    assert_eq!(t.sent[7], json!({"id": 1, "result": {"decision": "decline"}}));
+    lines.for_each(|l| t.hear(l));
+    let seen = shown(&t.session);
+    assert_eq!(seen[1], "said I’ll read `notes.md`, edit the line, then run your command.");
+    assert_eq!(seen[3], "Edit \"notes.md\" (1, 1) Done");
+    assert_eq!(seen[5..], ["said done", "ended true false "]);
+    assert_eq!((t.session.id.as_deref(), t.session.model.as_str()), (Some("thread-c"), "gpt-6.3-astra"));
+    assert_eq!(shown(&Session::replay(&t.log.join("\n"))), seen);
+
+    // going on, with another effort, and stopped before the turn has begun
+    let menu = t.acp.menu.clone().unwrap();
+    assert_eq!((menu.models.len(), menu.efforts(&Pick::default()).to_vec()), (1, vec!["low".to_string(), "high".into()]));
+    let out = t.acp.set_pick(&Pick { model: None, effort: Some("high".into()) });
+    t.pass(out);
+    t.say("Lagi");
+    assert_eq!(t.sent[8]["params"]["effort"], "high");
+    let stop = t.session.stop();
+    let out = t.acp.tell(&stop);
+    t.pass(out);
+    assert_eq!(t.sent.len(), 9);
+    t.hear(json!({"id": 6, "result": {"turn": {"id": "two"}}}));
+    assert_eq!((&t.sent[9]["method"], &t.sent[9]["params"]["turnId"]), (&json!("turn/interrupt"), &json!("two")));
+    t.hear(json!({"method": "turn/completed", "params": {"threadId": "thread-c", "turn": {"id": "two", "status": "interrupted"}}}));
+    assert!(t.ended().1);
+}
+
+#[test]
+fn codex_without_a_login_says_so_and_never_gets_more_rights() {
+    let mut t = Talk::new("codex", Mode::Auto, Some("lama"));
+    t.say("Halo");
+    t.hear(json!({"id": 1, "result": {}}));
+    t.hear(json!({"id": 2, "result": {"account": null, "requiresOpenaiAuth": true}}));
+    assert_eq!(t.ended(), (false, false, by_id("codex").not_signed_in().as_str()));
+
+    t.say("Halo");
+    t.hear(json!({"id": 3, "result": {}}));
+    t.hear(json!({"id": 4, "result": {"account": {}, "requiresOpenaiAuth": true}}));
+    t.hear(json!({"id": 5, "error": {"code": 1, "message": "x"}}));
+    let last = t.sent.last().unwrap();
+    assert_eq!((&last["method"], &last["params"]["threadId"]), (&json!("thread/resume"), &json!("lama")));
+    t.hear(json!({"id": 6, "result": {"thread": {"id": "lama"}, "model": "m"}}));
+    let ask = |method: &str, more: Value| json!({"id": 9, "method": format!("item/{method}/requestApproval"), "params": more});
+    t.hear(ask("permissions", json!({"itemId": "a", "permissions": {"network": {"enabled": true}}})));
+    assert_eq!(t.sent.last().unwrap()["result"]["permissions"], json!({}));
+    t.hear(ask("fileChange", json!({"itemId": "b", "grantRoot": "/"})));
+    assert_eq!(t.sent.last().unwrap()["result"]["decision"], "decline");
+    // the mobile app is only for looking, in every mode
+    let item = json!({"type": "fileChange", "id": "c", "status": "inProgress", "changes": [{"path": "/mobile/a.dart", "kind": {"type": "add"}, "diff": "x"}]});
+    t.hear(json!({"method": "item/started", "params": {"threadId": "lama", "item": item}}));
+    t.hear(ask("fileChange", json!({"itemId": "c"})));
+    assert_eq!(t.sent.last().unwrap()["result"]["decision"], "decline");
+    t.hear(ask("commandExecution", json!({"itemId": "d", "command": "ls"})));
+    assert_eq!(t.sent.last().unwrap()["result"]["decision"], "accept");
 }

@@ -3,6 +3,7 @@ use super::motion::pop;
 use super::theme::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::input::{Enter, Input, InputState};
 use gpui_component::scroll::ScrollbarHandle;
 use gpui_component::text::TextViewStyle;
 use gpui_component::tooltip::Tooltip;
@@ -14,6 +15,26 @@ pub enum Look {
     Plain,
     /// only text until the pointer is on it
     Quiet,
+}
+
+/// The most lines a field for writing shows before it scrolls.
+pub const LINES: usize = 8;
+
+/// A field that grows with what is written. Enter calls `done`, and Shift+Enter begins a new line.
+pub fn writing(input: &Entity<InputState>, done: impl Fn(&mut Window, &mut App) + 'static) -> Div {
+    div().w_full().capture_action(move |enter: &Enter, window, cx| {
+        // see `new_line_key`
+        if !enter.secondary {
+            cx.stop_propagation();
+            done(window, cx);
+        }
+    })
+    .child(Input::new(input).w_full().text_size(px(12.5)))
+}
+
+/// Told apart from Enter alone by `secondary`.
+pub fn new_line_key() -> KeyBinding {
+    KeyBinding::new("shift-enter", Enter { secondary: true }, Some("Input"))
 }
 
 pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {

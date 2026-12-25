@@ -223,6 +223,12 @@ pub struct Studio {
     _subs: Vec<Subscription>,
 }
 
+/// For a widget that only knows the app: do this with the window's page.
+fn done(cx: &mut Context<Studio>, f: fn(&mut Studio, &mut Window, &mut Context<Studio>)) -> impl Fn(&mut Window, &mut App) + 'static {
+    let page = cx.weak_entity();
+    move |window, cx| drop(page.update(cx, |s, cx| f(s, window, cx)))
+}
+
 fn bind_keys(cx: &mut App) {
     let here = Some("Studio");
     cx.bind_keys([
@@ -247,6 +253,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", PlayPause, here),
         KeyBinding::new("f", FullScreen, here),
         KeyBinding::new("escape", Close, here),
+        new_line_key(),
     ]);
 }
 
@@ -366,7 +373,7 @@ impl Studio {
     fn new(root: Option<PathBuf>, settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("sidebar.find")));
         let hint = fill("agent.message", &[("agent", settings.agent.name)]);
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, LINES).placeholder(hint));
         let editor = cx.new(|cx| InputState::new(window, cx).multi_line(true).soft_wrap(true));
         let subs = vec![
             cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
@@ -452,7 +459,7 @@ impl Studio {
             played: vec![],
             _subs: subs,
         };
-        s.listen_composer(window, cx);
+        s.listen_composer(cx);
         s.open_root(root, window, cx);
         s.watch(window, cx);
         s
@@ -1080,12 +1087,12 @@ impl Studio {
         if self.root.is_none() || self.create.is_some() || !self.save(window, cx) {
             return;
         }
-        let clue = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create.clue.hint")));
+        let clue = cx.new(|cx| InputState::new(window, cx).auto_grow(1, LINES).placeholder(tr("create.clue.hint")));
         clue.update(cx, |i, cx| i.focus(window, cx));
-        let sub = cx.subscribe_in(&clue, window, |s, _, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => s.finish_create(window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        let sub = cx.subscribe(&clue, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
         });
         self.close_dialogs();
         self.create = Some(Create { clue, _sub: sub });
@@ -1129,7 +1136,7 @@ impl Studio {
             .border_color(rgb(LINE))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tr("create.heading")))
-            .child(Input::new(&c.clue).h(px(32.)).text_size(px(13.)))
+            .child(writing(&c.clue, done(cx, Self::finish_create)))
             .child(note(tip))
             .child(div().flex().flex_wrap().gap(px(2.)).children(self.agent_pills(cx)))
             .child(div().flex().child(self.model_button("create-model", self.settings.agent, None, cx)))
