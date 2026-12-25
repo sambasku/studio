@@ -1,7 +1,7 @@
 //! What the agent reports, read from a recorded session (tests/stream.jsonl).
 use serde_json::Value;
 use std::path::Path;
-use studio::agent::{Item, Mark, Session, Sort, Work};
+use studio::agent::{Item, Mark, Mode, Session, Sort, Work};
 
 const STREAM: &str = include_str!("stream.jsonl");
 
@@ -160,4 +160,16 @@ fn a_session_claude_forgot_starts_again() {
         let Some(Item::Ended { ok: false, why, .. }) = s.items.last() else { panic!() };
         assert_eq!((why.as_str(), &s.id, s.items.len()), (studio::text::tr("agent.forgotten"), &None, 2));
     }
+}
+
+#[test]
+fn claude_may_read_the_mobile_app_but_not_change_it() {
+    let rules = |folder: &str| {
+        let cmd = studio::agent::by_id("claude").command("claude".into(), Path::new("/c"), Some(Path::new(folder)), "x", Mode::Edits, None);
+        let at = cmd.args.iter().position(|a| a == "--settings").unwrap();
+        let all: Value = serde_json::from_str(&cmd.args[at + 1]).unwrap();
+        ["allow", "deny"].map(|k| all["permissions"][k][0].as_str().unwrap().to_string())
+    };
+    assert_eq!(rules("/a b/mobile"), ["Read(//a b/mobile/**)", "Edit(//a b/mobile/**)"]);
+    assert_eq!(rules(r"C:\kerja\mobile"), ["Read(//c/kerja/mobile/**)", "Edit(//c/kerja/mobile/**)"]);
 }

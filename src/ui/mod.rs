@@ -494,8 +494,7 @@ impl Studio {
                     pause = if pictures { video::PICTURE } else { SPIN };
                     let sound = s.player.as_ref().is_some_and(|p| !p.paused);
                     let video = pictures || s.video.as_ref().is_some_and(|v| v.playing());
-                    let clone = s.prefs.as_ref().is_some_and(Prefs::cloning);
-                    s.drawing = sound || video || clone || s.job.is_some() || s.syncing.is_some() || s.agent_busy();
+                    s.drawing = sound || video || s.job.is_some() || s.syncing.is_some() || s.agent_busy();
                     cx.notify();
                     s.drawing
                 });

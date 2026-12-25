@@ -514,3 +514,19 @@ fn our_own_build_begins_with_a_copy_and_never_touches_the_release() {
         assert!(own.components().any(|c| c.as_os_str().to_string_lossy().to_lowercase().ends_with("dev")), "{own:?}");
     }
 }
+
+#[test]
+fn the_mobile_app_is_the_chosen_folder_or_the_one_beside_the_content() {
+    use studio::settings::mobile;
+    let t = tempfile::tempdir().unwrap();
+    let (root, beside, own) = (t.path().join("content"), t.path().join("mobile"), t.path().join("lain"));
+    assert_eq!(mobile(Some(&own), &root), None);
+    for app in [&beside, &own] {
+        fs::create_dir_all(app.join("lib")).unwrap();
+        fs::write(app.join("pubspec.yaml"), "").unwrap();
+    }
+    assert_eq!(mobile(None, &root), Some(beside.clone()));
+    assert_eq!(mobile(Some(&own), &root), Some(own.clone()));
+    fs::remove_file(own.join("pubspec.yaml")).unwrap();
+    assert_eq!(mobile(Some(&own), &root), Some(beside));
+}

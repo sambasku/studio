@@ -4,14 +4,12 @@ use super::theme::*;
 use super::widgets::*;
 use super::*;
 use studio::agent::Mode;
-use studio::settings::is_content;
+use studio::settings::{is_content, is_mobile};
 use studio::text::{fill, tr};
 use studio::git;
 
 pub struct Prefs {
     address: Entity<InputState>,
-    /// a clone in progress: its last line, and the process
-    clone: Option<(SharedString, job::Running)>,
     checking: bool,
     /// the production requirements are being checked
     looking: bool,
@@ -29,14 +27,13 @@ impl Studio {
         if let Some(root) = self.root.as_ref().filter(|_| self.remote.is_empty()) {
             self.remote = git::remote(root).unwrap_or_default();
         }
-        let shown = if self.root.is_some() { self.remote.clone() } else { git::CONTENT.to_string() };
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder(git::CONTENT).default_value(shown));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(git::CONTENT).default_value(self.remote.clone()));
         let sub = cx.subscribe_in(&address, window, |s, _, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { .. } if s.root.is_some() => s.change_address(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         });
-        self.prefs = Some(Prefs { address, clone: None, checking: false, looking: self.root.is_some(), _sub: sub });
+        self.prefs = Some(Prefs { address, checking: false, looking: self.root.is_some(), _sub: sub });
         cx.notify();
     }
 
@@ -150,6 +147,15 @@ impl Studio {
         self.tell(tr("settings.opened").into(), false, window, cx);
     }
 
+    pub(super) fn use_mobile(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_mobile(&folder) {
+            return self.tell(tr("settings.not_mobile").into(), true, window, cx);
+        }
+        self.settings.mobile = Some(folder);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     fn typed_address(&self, cx: &App) -> String {
         self.prefs.as_ref().map(|p| p.address.read(cx).value().trim().to_string()).unwrap_or_default()
     }
@@ -171,47 +177,6 @@ impl Studio {
                     Err(why) => s.tell(why, true, window, cx),
                 }
             })
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn start_clone(&mut self, parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let started = git::clone(&self.typed_address(cx), &parent)
-            .and_then(|(cmd, to)| job::start(&cmd).map(|(run, events)| (run, events, to)).map_err(|e| e.to_string()));
-        let (run, mut events, to) = match started {
-            Ok(s) => s,
-            Err(why) => return self.tell(why, true, window, cx),
-        };
-        let Some(p) = &mut self.prefs else { return };
-        p.clone = Some((tr("settings.cloning").into(), run));
-        self.keep_drawing(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            use futures::StreamExt as _;
-            while let Some(event) = events.next().await {
-                let alive = this.update_in(cx, |s, window, cx| {
-                    let Some(p) = &mut s.prefs else { return };
-                    match event {
-                        job::Event::Line(line) => {
-                            if let Some((text, _)) = &mut p.clone {
-                                *text = line.into();
-                            }
-                        }
-                        job::Event::End(ok) => {
-                            let last = p.clone.take().map(|(text, _)| text).unwrap_or_default();
-                            if ok {
-                                s.use_content(to.clone(), window, cx);
-                            } else {
-                                s.fail(fill("settings.clone_failed", &[("why", &last)]), "", cx);
-                            }
-                        }
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
         })
         .detach();
         cx.notify();
@@ -256,34 +221,41 @@ impl Studio {
                 .when(!self.episodes.is_empty(), |d| d.child(chip(studio::text::count("settings.episodes", self.episodes.len()))))
                 .child(
                     button("choose-content", tr("settings.choose"), Some("folder"), Look::Plain)
-                        .click_if(p.clone.is_none(), cx.listener(|s, _, window, cx| s.pick_content(window, cx))),
+                        .click(cx.listener(|s, _, window, cx| s.pick_content(window, cx))),
                 ),
         );
-        let repo_button = match (&p.clone, self.root.is_some()) {
-            (Some(_), _) => button("stop-clone", tr("settings.stop"), Some("stop"), Look::Plain).click(cx.listener(|s, _, _, cx| {
-                if let Some(p) = &mut s.prefs {
-                    p.clone = None;
-                }
-                cx.notify();
-            })),
-            (None, false) => button("clone", tr("settings.clone"), Some("download"), Look::Main).tip(tr("settings.clone.tip")).click(
-                cx.listener(|s, _, window, cx| {
-                    if let Err(why) = git::check_address(&s.typed_address(cx)) {
-                        return s.tell(why, true, window, cx);
-                    }
-                    s.pick_folder(tr("settings.clone_here"), window, cx, |s, parent, window, cx| s.start_clone(parent, window, cx));
-                }),
-            ),
-            (None, true) => button("save-address", if p.checking { tr("settings.checking") } else { tr("settings.save") }, Some("check"), Look::Plain)
-                .click_if(!p.checking && !typed.is_empty() && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx))),
-        };
+        let save = button("save-address", if p.checking { tr("settings.checking") } else { tr("settings.save") }, Some("check"), Look::Plain)
+            .click_if(!p.checking && !typed.is_empty() && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx)));
         let repo = field("branch", tr("settings.repo"), tr("settings.repo.tip"))
-            .child(
-                line()
-                    .child(div().flex_1().min_w_0().child(Input::new(&p.address).h(px(28.)).text_size(px(12.))))
-                    .child(repo_button),
-            )
-            .children(p.clone.as_ref().map(|(text, _)| note(text.clone()).one_line()));
+            .child(line().child(div().flex_1().min_w_0().child(Input::new(&p.address).h(px(28.)).text_size(px(12.)))).child(save));
+        // nothing chosen yet: how to get the folder
+        let command = format!("git clone --config core.autocrlf=false {}", git::CONTENT);
+        let get = div().flex().flex_col().gap(px(5.)).child(note(tr("settings.get_content"))).child(
+            line()
+                .child(div().flex_1().min_w_0().child(note(command.clone()).text_color(rgb(TEXT)).one_line()))
+                .child(
+                    icon_button("copy-clone", "copy", tr("settings.copy_command"))
+                        .click(cx.listener(move |s, _, _, cx| s.copy("copy-clone", command.clone(), cx))),
+                ),
+        );
+        let app = self.root.as_ref().and_then(|r| studio::settings::mobile(self.settings.mobile.as_deref(), r)).map(|m| system::tidy(&m));
+        let mobile = field("phone", tr("settings.mobile"), tr("settings.mobile.tip")).child(
+            line()
+                .child(
+                    div()
+                        .id("mobile-path")
+                        .flex_1()
+                        .min_w_0()
+                        .when_some(app.clone(), |d, f| d.tip(f))
+                        .child(match app {
+                            Some(f) => note(f).text_color(rgb(TEXT)).one_line(),
+                            None => note(tr("settings.no_mobile")),
+                        }),
+                )
+                .child(button("choose-mobile", tr("settings.choose"), Some("folder"), Look::Plain).click(cx.listener(
+                    |s, _, window, cx| s.pick_folder(tr("settings.choose"), window, cx, |s, folder, window, cx| s.use_mobile(folder, window, cx)),
+                ))),
+        );
 
         let found = self.agent_program.is_some();
         let agents = studio::agent::AGENTS.iter().map(|a| {
@@ -334,15 +306,9 @@ impl Studio {
                 )
             })
             .child(content)
-            .child(repo)
+            .map(|d| if self.root.is_some() { d.child(repo).child(mobile) } else { d.child(get) })
             .child(agent)
             .when(self.root.is_some(), |d| d.child(self.tools_field(p, cx)))
             .children(self.help_fields(cx))
-    }
-}
-
-impl Prefs {
-    pub fn cloning(&self) -> bool {
-        self.clone.is_some()
     }
 }

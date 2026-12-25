@@ -23,7 +23,14 @@ Aplikasinya belum ditandatangani lewat Apple atau Microsoft, jadi sistem bertany
 
 Untuk memproduksi video, komputernya juga butuh Git, ffmpeg, Python, dan satu agent (bawaannya Claude Code). Halaman Settings menunjukkan mana yang belum ada. Di Windows dan Linux, ffmpeg juga dipakai untuk memutar suara dan video.
 
-Saat dibuka pertama kali, pilih folder konten yang sudah ada, atau clone dari GitHub lewat tombol yang sama.
+Studio tidak meng-clone repo. Clone sendiri, lalu pilih foldernya di Settings:
+
+```bash
+git clone --config core.autocrlf=false https://github.com/sambasku/content.git
+git clone https://github.com/sambasku/mobile.git
+```
+
+`core.autocrlf=false` perlu di Windows, karena engine membandingkan isi file per baris.
 
 ### Versi dev
 
@@ -43,6 +50,7 @@ Folder kontennya tetap satu kalau alamatnya sama. Untuk mencoba hal yang berisik
 
 - **Content folder:** folder repo konten di komputer ini. Bisa diganti kapan saja.
 - **Repository:** alamat repo tujuan pull dan push.
+- **Mobile app:** folder kode aplikasi mobile, tempat agent mencari teks, warna, dan layar aplikasi tanpa mengubahnya. Kalau tidak dipilih, dipakai folder `mobile` di sebelah folder konten. Yang dibaca adalah branch yang sedang aktif di folder itu.
 - **Agent:** Claude, OpenCode, Cursor, Hermes, atau Qwen, asal program baris perintahnya terpasang dan sudah login. Pilihan ini untuk sesi baru; sesi yang sudah berjalan tetap dengan agent-nya. Mode izin diingat per agent.
 - **Permission:** `Ask` bertanya sebelum mengubah file atau menjalankan perintah, `Edits` hanya bertanya untuk perintah, `Auto` bekerja sendiri dan langkah berisiko tetap dicek dulu.
 - **Sounds:** suara pendek saat video selesai dirender, narasi selesai, revisi naskah selesai, atau ada yang gagal. Bisa dimatikan.

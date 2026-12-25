@@ -9,6 +9,8 @@ pub struct Settings {
     file: PathBuf,
     /// the content repository on this computer
     pub content: Option<PathBuf>,
+    /// the code of the mobile app on this computer, when it was chosen
+    pub mobile: Option<PathBuf>,
     pub agent: &'static Agent,
     /// what each agent may do without asking
     modes: BTreeMap<String, Mode>,
@@ -33,6 +35,7 @@ impl Settings {
         Self {
             file,
             content: read["content"].as_str().map(PathBuf::from),
+            mobile: read["mobile"].as_str().map(PathBuf::from),
             agent: agent::by_id(read["agent"].as_str().unwrap_or_default()),
             modes,
             sounds: read["sounds"].as_bool().unwrap_or(true),
@@ -63,7 +66,7 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         let modes: BTreeMap<&String, &str> = self.modes.iter().map(|(id, m)| (id, m.id())).collect();
-        let body = json!({ "content": self.content, "agent": self.agent.id, "modes": modes, "sounds": self.sounds });
+        let body = json!({ "content": self.content, "mobile": self.mobile, "agent": self.agent.id, "modes": modes, "sounds": self.sounds });
         fs::create_dir_all(self.home())?;
         crate::write_atomic(&self.file, (serde_json::to_string_pretty(&body)? + "\n").as_bytes())
     }
@@ -73,6 +76,17 @@ impl Settings {
         let trial = env::var_os("SAMBASKU_ROOT").map(PathBuf::from);
         trial.or_else(|| self.content.clone()).filter(|p| is_content(p))
     }
+}
+
+/// The code of the mobile app: the chosen folder while it is still there, else the one beside the content, which is
+/// what the guides call ../mobile.
+pub fn mobile(chosen: Option<&Path>, root: &Path) -> Option<PathBuf> {
+    let beside = root.parent().map(|p| p.join("mobile"));
+    chosen.map(PathBuf::from).into_iter().chain(beside).find(|p| is_mobile(p))
+}
+
+pub fn is_mobile(p: &Path) -> bool {
+    p.join("pubspec.yaml").is_file() && p.join("lib").is_dir()
 }
 
 pub fn is_content(p: &Path) -> bool {

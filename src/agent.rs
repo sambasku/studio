@@ -121,12 +121,13 @@ impl Agent {
     }
 
     /// What stands between the session and an agent with another protocol.
-    pub fn bridge(&'static self, root: &Path, ep: &str, mode: Mode, resume: Option<&str>) -> Option<Acp> {
-        (!self.checks()).then(|| Acp::new(self, root, ep, mode, resume))
+    pub fn bridge(&'static self, root: &Path, mobile: Option<&Path>, ep: &str, mode: Mode, resume: Option<&str>) -> Option<Acp> {
+        (!self.checks()).then(|| Acp::new(self, root, mobile, ep, mode, resume))
     }
 
-    /// `ep` is the episode the session belongs to; `resume` continues an earlier session with everything it knows.
-    pub fn command(&self, program: PathBuf, root: &Path, ep: &str, mode: Mode, resume: Option<&str>) -> Cmd {
+    /// `ep` is the episode the session belongs to, `mobile` the code of the app it may look things up in; `resume`
+    /// continues an earlier session with everything it knows.
+    pub fn command(&self, program: PathBuf, root: &Path, mobile: Option<&Path>, ep: &str, mode: Mode, resume: Option<&str>) -> Cmd {
         if let Speaks::Acp { args, env, .. } = self.speaks {
             return Cmd { program, args: args.iter().map(|a| a.to_string()).collect(), cwd: root.into(), env: env.to_vec() };
         }
@@ -149,12 +150,26 @@ impl Agent {
         ]
         .map(String::from)
         .to_vec();
-        args.extend(["--append-system-prompt".into(), scope(ep)]);
+        args.extend(["--append-system-prompt".into(), scope(ep, mobile)]);
+        if let Some(m) = mobile {
+            args.extend(["--settings".into(), look_only(m)]);
+        }
         if let Some(id) = resume {
             args.extend(["--resume".into(), id.into()]);
         }
         Cmd { program, args, cwd: root.into(), env: vec![] }
     }
+}
+
+/// Claude's rules for a folder outside the content: read it without asking, change nothing in it.
+fn look_only(folder: &Path) -> String {
+    // two slashes start an absolute path there, and C:\x is written /c/x
+    let path = folder.to_string_lossy().replace('\\', "/");
+    let path = match path.split_once(":/") {
+        Some((drive, rest)) => format!("/{}/{rest}", drive.to_lowercase()),
+        None => path,
+    };
+    json!({"permissions": {"allow": [format!("Read(/{path}/**)")], "deny": [format!("Edit(/{path}/**)")]}}).to_string()
 }
 
 // -------------------------------------------------------------------- what it is asked to do
@@ -188,10 +203,19 @@ pub fn library_prompt(text: &str, guide: Option<&str>, files: &[String]) -> Stri
 }
 
 /// Said to every session, so a short "make it funnier" is about the right episode and stays inside it.
-pub fn scope(ep: &str) -> String {
-    if ep == library::ID {
-        return LIBRARY.into();
+pub fn scope(ep: &str, mobile: Option<&Path>) -> String {
+    let about = if ep == library::ID { LIBRARY.into() } else { episode_scope(ep) };
+    match mobile {
+        Some(m) => format!(
+            "{about} The code of the mobile app is in {}, which is what the guides call ../mobile. Look up the app's texts, \
+             colors and screens there; never change anything in it.",
+            m.display()
+        ),
+        None => about,
     }
+}
+
+fn episode_scope(ep: &str) -> String {
     let number = ep.split('_').next().unwrap_or(ep);
     format!(
         "You work inside SambasKu Studio. This session belongs to episode {number}, the folder videos/{number}_*, and every \
