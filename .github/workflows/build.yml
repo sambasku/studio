@@ -1,7 +1,8 @@
 # A pull request is tested on the three systems, as it will be once merged, so main is not tested again. A tag such as
 # v0.2.0, the version in Cargo.toml, also builds the app; the builds are under "Artifacts" of that run and on the
 # Releases page.
-name: Build
+name: Test and release
+run-name: ${{ startsWith(github.ref, 'refs/tags/v') && format('Release {0}', github.ref_name) || github.event_name == 'pull_request' && format('Test {0}', github.event.pull_request.title) || format('Test {0}', github.ref_name) }}
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
