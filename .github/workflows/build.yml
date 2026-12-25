@@ -1,5 +1,6 @@
-# A pull request is tested on the three systems, as it will be once merged, so main is not tested again. A tag such as v0.2.0, the version in Cargo.toml, also
-# builds the app; the builds are under "Artifacts" of that run and on the Releases page.
+# A pull request is tested on the three systems, as it will be once merged, so main is not tested again. A tag such as
+# v0.2.0, the version in Cargo.toml, also builds the app; the builds are under "Artifacts" of that run and on the
+# Releases page.
 name: Build
 on:
   push:

@@ -33,6 +33,7 @@ Rules for every agent that works on this repository (Claude Code reads it throug
 - Tests never start the real agent.
 
 ## Work
-- Branch `main`: one finished piece of work is one commit, then push.
+- Every new feature gets a branch of its own from an up-to-date `main`, named after what it does, and enters through a pull request. Nothing is pushed to `main` directly, and a merged branch is not used again. Tuan decides when to merge.
+- One finished piece of work is one commit.
 - Before a commit: `cargo test`, `cargo clippy --all-targets`, and look at the changed page in the running app.
 - A changed page gets a new screenshot in `docs/`.
