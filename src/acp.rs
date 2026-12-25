@@ -413,7 +413,9 @@ impl Acp {
         let call = &p["toolCall"];
         let own = call["toolCallId"].as_str().unwrap_or_default();
         let known = self.tools.get(own);
-        let kind = call["kind"].as_str().or(known.map(|k| k.kind.as_str())).unwrap_or("other").to_string();
+        // OpenCode calls every question about a folder outside the content "other", also when it is about a read
+        let said = call["kind"].as_str().filter(|k| *k != "other");
+        let kind = said.or(known.map(|k| k.kind.as_str())).unwrap_or("other").to_string();
         let name = known.map_or_else(|| name(&kind, call), |k| k.name.clone());
         let mut input = known.map_or_else(|| json!({}), |k| k.input.clone());
         merge(&mut input, &kind, call);
