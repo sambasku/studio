@@ -533,12 +533,24 @@ fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
     assert_eq!(chosen(cx), Some(HashSet::from(["27_acara".to_string()])), "other changes may be someone else's");
     click(cx, "group-26_kata");
     assert_eq!(chosen(cx).unwrap().len(), 2);
+    click(cx, "tick-all");
+    assert_eq!(chosen(cx).unwrap().len(), 0, "all were ticked");
+    click(cx, "tick-all");
+    assert_eq!(chosen(cx).unwrap().len(), 2);
+    click(cx, "summary");
+    let message = studio.read_with(cx, |s, _| s.send.as_ref().unwrap().message.clone());
+    assert!(message.read_with(cx, |i, _| i.value().contains("26_kata")));
+    message.update_in(cx, |i, window, cx| i.set_value("Custom", window, cx));
+    click(cx, "group-26_kata");
+    assert_eq!(message.read_with(cx, |i, _| i.value()).as_str(), "Custom");
+    click(cx, "tick-all");
+    click(cx, "summary");
     click(cx, "group-26_kata");
     click(cx, "do-send");
     wait(cx, &studio, |s| s.syncing.is_none() && s.git.as_ref().is_some_and(|g| g.changes.len() == 1));
     assert_eq!(notice(cx, &studio), tr("sync.sent"));
     let sent = git(&["log", "-1", "--name-only", "--format=%s", "origin/main"]);
-    assert_eq!(sent, "Update 27_acara\n\nvideos/27_acara/caption.txt");
+    assert_eq!(sent, "Update 27_acara (caption.txt)\n\nvideos/27_acara/caption.txt");
 }
 
 fn write_to_agent(cx: &mut VisualTestContext, studio: &Entity<Studio>, text: &str) {
