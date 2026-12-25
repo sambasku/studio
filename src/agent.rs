@@ -310,6 +310,20 @@ fn episode_scope(ep: &str) -> String {
     )
 }
 
+/// Said to an agent that takes the place of another one.
+const HANDOVER: &str = "Another agent worked on this before you. You take over: go on where it stopped, do not start again. \
+                        First look at what is there: git status and git diff, and the files of this episode. Keep what is \
+                        good and finish what is missing. The notes below come from its session. They tell you what \
+                        happened; the files on disk are what counts.";
+
+/// With the message after what went before, when there is something.
+pub fn told_after(before: Option<&str>, text: &str) -> String {
+    match before {
+        Some(b) => told(&format!("{b}\n\n{text}")),
+        None => told(text),
+    }
+}
+
 /// All there is at the start is one clue; the folder, the title and everything else come from the agent.
 pub fn new_prompt(number: u32, clue: &str) -> String {
     format!(
@@ -373,6 +387,8 @@ pub enum Item {
     Thought { text: String, tokens: u64, started: Instant, seconds: Option<u64> },
     Said(String),
     Used(Tool),
+    /// from here on it is the work of another agent, which is called this
+    Handed(String),
     /// a turn is over; `why` says what went wrong
     Ended { ok: bool, stopped: bool, seconds: u64, why: String },
 }
@@ -445,6 +461,64 @@ impl Session {
     /// Somebody works on it already.
     pub fn has_agent(&self) -> bool {
         !self.agent.is_empty()
+    }
+
+    /// What the agent of now has done, without the ones before it.
+    pub fn own(&self) -> &[Item] {
+        let from = self.items.iter().rposition(|i| matches!(i, Item::Handed(_))).map_or(0, |i| i + 1);
+        &self.items[from..]
+    }
+
+    /// What an agent has to know that goes on with the work of another one; nothing once it is at work itself.
+    pub fn handover(&self, root: &Path) -> Option<String> {
+        const ASKED: usize = 8;
+        const RUN: usize = 12;
+        let own = self.own();
+        if own.len() == self.items.len() || own.iter().any(|i| matches!(i, Item::Said(_) | Item::Used(_))) {
+            return None;
+        }
+        let before = &self.items[..self.items.len() - own.len()];
+        let cut = |text: &str, most: usize| match text.char_indices().nth(most) {
+            Some((i, _)) => format!("{}...", &text[..i]),
+            None => text.to_string(),
+        };
+        let last = |mut all: Vec<String>, most: usize| all.split_off(all.len().saturating_sub(most)).join("\n");
+        let (mut asked, mut files, mut run, mut said, mut why, mut plan) = (vec![], vec![], vec![], "", "", "");
+        for item in before {
+            match item {
+                Item::Asked(text) => asked.push(format!("- {}", cut(text, 600))),
+                Item::Said(text) if !text.trim().is_empty() => said = text.trim(),
+                Item::Ended { why: w, .. } => why = w.trim(),
+                Item::Used(t) => {
+                    let line = t.line(root).1;
+                    match t.sort() {
+                        Sort::Edit if t.work == Work::Done => {
+                            let line = format!("- {line}");
+                            files.retain(|f| *f != line);
+                            files.push(line);
+                        }
+                        Sort::Run => run.push(format!("- {}{}", cut(&line, 200), if t.work == Work::Failed { " (failed)" } else { "" })),
+                        Sort::Plan if !t.output.is_empty() => plan = &t.output,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut parts = vec![HANDOVER.to_string()];
+        let mut add = |title: &str, text: String| {
+            if !text.is_empty() {
+                parts.push(format!("{title}\n{text}"));
+            }
+        };
+        add("What the user had asked, oldest first:", last(asked, ASKED));
+        add("Files it changed:", last(files, 40));
+        add("The last commands it ran:", last(run, RUN));
+        add("Its plan:", cut(plan, 1500));
+        add("The last thing it said:", cut(said, 2000));
+        add("Why it stopped:", cut(why, 400));
+        parts.push("Now go on. What the user wants from you:".into());
+        Some(parts.join("\n\n"))
     }
 
     // ------------------------------------------------------------ to the agent
@@ -636,8 +710,20 @@ impl Session {
                 false
             }
             "agent" => {
-                self.agent = o["agent"].as_str().unwrap_or_default().into();
-                false
+                let now = o["agent"].as_str().unwrap_or_default();
+                let other = !self.agent.is_empty() && self.agent != now;
+                self.agent = now.into();
+                if other {
+                    // the conversation of the one before means nothing to it
+                    (self.id, self.model) = (None, String::new());
+                    self.asks.clear();
+                    self.noise.clear();
+                    if matches!(self.items.last(), Some(Item::Handed(_))) {
+                        self.items.pop();
+                    }
+                    self.items.push(Item::Handed(self.agent().name.into()));
+                }
+                other
             }
             "thinking_tokens" => match self.items.last_mut() {
                 Some(Item::Thought { tokens, .. }) => {

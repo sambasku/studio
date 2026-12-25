@@ -1,5 +1,6 @@
 //! What was improved in an episode, newest first: its entries in notes.md (one per evaluated version) together
 //! with the commits of its folder.
+use crate::crew::{Stint, task_name};
 use crate::text::fill;
 use chrono::NaiveDate;
 use std::path::Path;
@@ -10,6 +11,8 @@ pub enum Kind {
     /// written down in notes.md but not done yet
     Open,
     Commit,
+    /// what an agent did on one day
+    Agent,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +36,7 @@ pub struct Entry {
 pub fn load(root: &Path, episode: &str) -> Vec<Entry> {
     let notes = std::fs::read_to_string(root.join("notes.md")).unwrap_or_default();
     let mut all = from_notes(&notes, episode);
+    all.extend(by_agents(&crate::crew::load(&root.join("videos").join(episode))));
     all.extend(commits(root, episode));
     // what is still open stays on top; the sort keeps the order of entries with the same date
     all.sort_by_key(|e| (e.kind != Kind::Open, std::cmp::Reverse(e.date)));
@@ -105,6 +109,29 @@ fn point(body: &str) -> Point {
         Some((rule, rest)) => Point { rule: rule.trim().into(), text: rest.trim().into() },
         None => Point { rule: String::new(), text },
     }
+}
+
+/// One entry for each agent and day, with everything it did then.
+pub fn by_agents(stints: &[Stint]) -> Vec<Entry> {
+    let mut all: Vec<Entry> = vec![];
+    for s in stints.iter().rev() {
+        let (day, who) = (s.at.date_naive(), crate::crew::name(&s.agent));
+        let task = task_name(&s.task);
+        let parts = [s.at.format("%H:%M").to_string(), task.into(), s.model.clone()];
+        let text = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
+        let point = Point { rule: String::new(), text };
+        match all.iter_mut().find(|e| e.date == Some(day) && e.title == who) {
+            Some(e) => {
+                if !e.who.split(", ").any(|t| t == task) {
+                    e.who = format!("{}, {task}", e.who);
+                }
+                e.points.push(point);
+            }
+            None => all.push(Entry { kind: Kind::Agent, title: who, date: Some(day), label: String::new(), who: task.into(), points: vec![point] }),
+        }
+    }
+    all.iter_mut().filter(|e| e.points.len() > 1).for_each(|e| e.label = format!("{}x", e.points.len()));
+    all
 }
 
 fn commits(root: &Path, episode: &str) -> Vec<Entry> {

@@ -71,14 +71,14 @@ fn pull_leaves_unsaved_work_alone() {
     git::fetch(&p.here).unwrap();
     let s = git::status(&p.here).unwrap();
     assert_eq!((s.branch.as_str(), s.behind, s.ahead, s.changes.len()), ("main", 1, 0, 1));
-    assert_eq!(git::pull(&p.here), Ok(1));
+    assert_eq!(git::pull(&p.here, false), Ok(1));
     assert!(p.here.join("videos/28_sorotan/narasi.md").is_file());
     assert_eq!(fs::read_to_string(p.here.join("notes.md")).unwrap(), "punyaku\n");
-    assert_eq!(git::pull(&p.here), Ok(0));
+    assert_eq!(git::pull(&p.here, false), Ok(0));
 
     // the same file changed on both sides: nothing moves, and the file is named
     p.there_writes("notes.md", "punya orang\n");
-    let why = git::pull(&p.here).unwrap_err();
+    let why = git::pull(&p.here, false).unwrap_err();
     assert!(why.contains("notes.md"), "{why}");
     assert_eq!(fs::read_to_string(p.here.join("notes.md")).unwrap(), "punyaku\n");
 }
@@ -100,7 +100,7 @@ fn push_sends_only_the_chosen_files() {
     git::commit(&p.here, "Update 27_acara", &mine).unwrap();
     assert_eq!(git::status(&p.here).unwrap().ahead, 1);
     assert!(git::push(&p.here).is_err(), "push must not pull or overwrite upstream");
-    git::sync(&p.here).unwrap();
+    git::sync(&p.here, false).unwrap();
     let sent = run(&p.here, &["show", "--name-only", "--format=%s", "HEAD"]);
     assert_eq!(sent, "Update 27_acara\n\nvideos/27_acara/input/layar satu [x].png\nvideos/27_acara/narasi.md");
     let left = git::status(&p.here).unwrap();
@@ -127,7 +127,7 @@ fn commits_that_clash_are_kept_and_nothing_is_forced() {
     p.there_writes("notes.md", "punya orang\n");
     write(&p.here, "notes.md", "punyaku\n");
     git::commit(&p.here, "Mine", &["notes.md".into()]).unwrap();
-    let why = git::sync(&p.here).unwrap_err();
+    let why = git::sync(&p.here, false).unwrap_err();
     assert!(why.contains(tr("git.clash")), "{why}");
     assert_eq!(fs::read_to_string(p.here.join("notes.md")).unwrap(), "punyaku\n");
     assert_eq!(run(&p.here, &["log", "-1", "--format=%s"]), "Mine");
@@ -176,4 +176,65 @@ fn improvements_and_commits_are_one_history() {
     let points: Vec<&str> = commit.points.iter().map(|p| p.text.as_str()).collect();
     assert_eq!(points, ["The hook is two seconds now.", "narasi.md"]);
     assert!(all.iter().all(|e| !e.points.iter().any(|p| p.text.contains("Bukan episode"))));
+}
+
+#[test]
+fn the_agents_of_an_episode_come_from_its_folder_and_from_the_commits() {
+    use studio::crew::{self, Stint};
+    let p = pair();
+    write(&p.here, "videos/27_acara/narasi.md", "dua\n");
+    write(&p.here, "videos/26_kata/narasi.md", "dua\n");
+    run(&p.here, &["add", "."]);
+    run(&p.here, &["commit", "--quiet", "-m", "Two at once\n\nNot by cursor.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"]);
+    let signed = crew::from_git(&p.here);
+    assert_eq!((signed.len(), signed["27_acara"][0].agent.as_str(), signed["27_acara"].len()), (2, "claude", 1));
+
+    let dir = p.here.join("videos/27_acara");
+    let now = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    for (agent, model, task) in [("codex", "gpt", "write"), ("later-one", "", "message"), ("codex", "gpt", "produce")] {
+        crew::add(&dir, &Stint::new(now, agent, model, task)).unwrap();
+    }
+    fs::write(dir.join(crew::FILE), fs::read_to_string(dir.join(crew::FILE)).unwrap() + "half a li").unwrap();
+    let own = crew::load(&dir);
+    assert_eq!(own.len(), 3);
+    let mut names = crew::agents(own.iter().chain(&signed["27_acara"]));
+    assert_eq!(names.pop().as_deref(), Some("claude"), "it was the first");
+    names.sort();
+    assert_eq!(names, ["codex", "later-one"]);
+    assert_eq!((crew::short("codex"), crew::short("claude"), crew::name("later-one")), ("Cx".into(), "Cl".into(), "Later-one".into()));
+
+    let all = history::load(&p.here, "27_acara");
+    let work = all.iter().find(|e| e.title == "Codex").unwrap();
+    assert_eq!((work.kind, work.who.as_str(), work.label.as_str(), work.points.len()), (Kind::Agent, "Produce, Write script", "2x", 2));
+}
+
+#[test]
+fn only_the_work_on_the_episode_counts() {
+    use studio::crew::touched;
+    let p = pair();
+    let dir = p.here.join("videos/27_acara");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let since = std::time::SystemTime::now();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    for f in ["input/a.png", "metadata.json", "agents.jsonl", ".DS_Store", "work/build/x.png", "work/frames/1.png"] {
+        write(&p.here, &format!("videos/27_acara/{f}"), "x");
+    }
+    assert!(!touched(&dir, since));
+    write(&p.here, "videos/27_acara/work/scripts/a.py", "x");
+    assert!(touched(&dir, since));
+    assert!(!touched(&dir.join("gone"), since));
+}
+
+#[test]
+fn work_that_goes_on_only_holds_back_what_would_change_its_files() {
+    let p = pair();
+    write(&p.here, "videos/27_acara/narasi.md", "dua\n");
+    git::commit(&p.here, "Mine", &["videos/27_acara/narasi.md".into()]).unwrap();
+    write(&p.here, "notes.md", "the agent is writing this\n");
+    git::sync(&p.here, true).unwrap();
+    assert_eq!(git::status(&p.here).unwrap().ahead, 0, "nothing new there, so it is sent");
+    p.there_writes("lain.md", "x\n");
+    assert!(git::pull(&p.here, true).unwrap_err().contains("1 new commit on GitHub"));
+    assert!(!p.here.join("lain.md").exists());
+    assert_eq!(git::pull(&p.here, false), Ok(1));
 }

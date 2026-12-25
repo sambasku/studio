@@ -1,6 +1,6 @@
 //! Pull and push of the content repository. Other agents may be working in the same folder, so nothing here
 //! commits a file that was not chosen, moves unsaved work out of the way without need, or forces a push.
-use crate::text::{fill, tr};
+use crate::text::{count, fill, tr};
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::Path;
@@ -156,10 +156,14 @@ pub fn fetch(root: &Path) -> Result<(), String> {
 }
 
 /// Bring in what is new on GitHub. Returns how many commits came in.
-pub fn pull(root: &Path) -> Result<usize, String> {
+/// `at_work`: somebody reads and writes the files right now, so none may change under them.
+pub fn pull(root: &Path, at_work: bool) -> Result<usize, String> {
     ready(root, true)?;
     fetch(root)?;
-    integrate(root)
+    match status(root)?.behind {
+        n if at_work && n > 0 => Err(count("sync.wait", n)),
+        _ => integrate(root),
+    }
 }
 
 /// The status, unless the folder is in the middle of something that has to be finished by hand.
@@ -226,8 +230,8 @@ pub fn push(root: &Path) -> Result<(), String> {
 }
 
 /// Integrate upstream first. Never include uncommitted changes.
-pub fn sync(root: &Path) -> Result<(), String> {
-    pull(root)?;
+pub fn sync(root: &Path, at_work: bool) -> Result<(), String> {
+    pull(root, at_work)?;
     if status(root)?.ahead > 0 {
         push(root)?;
     }

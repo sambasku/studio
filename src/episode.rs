@@ -106,6 +106,8 @@ pub struct Episode {
     pub date: Option<chrono::NaiveDate>,
     /// length of the video in seconds, planned or real
     pub seconds: Option<f64>,
+    /// what agents did for it, oldest first
+    pub stints: Vec<crate::crew::Stint>,
 }
 
 pub fn extension(path: &Path) -> String {
@@ -173,6 +175,7 @@ impl Episode {
             cast: vec![],
             date: None,
             seconds: None,
+            stints: vec![],
         }
     }
 
@@ -248,9 +251,11 @@ pub fn load(dir: &Path) -> Option<Episode> {
     });
     let date = value("tanggal").and_then(|v| v.get(..10)?.parse().ok());
     let about = value("fitur");
+    let stints = crate::crew::load(dir);
     let dir = dir.into();
     Some(Episode {
         id, number, title, dir, stage, published, archived, category, audio, screens, needs, video, cover, music, about, cast, date, seconds,
+        stints,
     })
 }
 

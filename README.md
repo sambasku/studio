@@ -83,7 +83,7 @@ Setiap episode punya sesi sendiri. Claude diberi tahu episode mana yang dibahas 
 
 | Tab | Isi |
 |---|---|
-| Overview | rangkuman, karakter, dan riwayat perbaikan |
+| Overview | rangkuman, karakter, agent yang mengerjakan, dan riwayat perbaikan |
 | Assets | suara, layar, dan daftar kebutuhan |
 | Script | naskah, ElevenLabs, VoiceStudio, caption, kebutuhan |
 | Production | langkah produksi dan video jadi |
@@ -130,7 +130,9 @@ Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan peri
 
 - **Model dan effort:** tombol di sebelah nama agent. Daftarnya ditanyakan ke program agent itu sendiri, pilihannya diingat per agent, dan berlaku juga di sesi yang sedang terbuka mulai pesan berikutnya. Effort hanya muncul kalau agent atau modelnya punya.
 - **Pesan panjang:** kolomnya ikut meninggi. Enter mengirim, Shift+Enter membuat baris baru.
-- **Retry:** muncul di bawah giliran yang gagal atau dihentikan, untuk mengirim permintaan yang sama lagi. Nama agent di sebelahnya memulai sesi baru dengan agent itu dan permintaan yang sama. File yang sudah dibuat tetap ada.
+- **Retry:** muncul di bawah giliran yang gagal atau dihentikan, untuk mengirim permintaan yang sama lagi. Nama agent di sebelahnya menyerahkan pekerjaan ke agent itu.
+- **Ganti agent:** misalnya karena agent A kena limit. Klik nama agent di atas percakapan, atau nama agent lain di samping Retry. Percakapannya tetap terlihat, dan agent baru menerima ringkasan: permintaanmu, file yang sudah diubah, perintah terakhir, dan alasan berhenti. Ia melanjutkan dari situ.
+- **Agent yang mengerjakan:** daftar episode menampilkan singkatan agent terakhir (Cl, Cx, Cu, Op, He), dan `+1` kalau ada agent lain. Arahkan kursor untuk nama lengkapnya. Rinciannya ada di History, disimpan di `videos/NN_slug/agents.jsonl` dan ikut di-commit. Yang lebih lama dibaca dari commit.
 
 ![Izin](docs/permission.jpg)
 

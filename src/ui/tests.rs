@@ -493,10 +493,6 @@ fn the_agent_is_followed_and_answered(cx: &mut TestAppContext) {
     click(cx, "26_kata");
     assert_eq!(selected(cx, &studio), "26_kata", "it goes on while another episode is open");
     click(cx, "27_acara");
-    // files must not change under an agent that is at work
-    cx.simulate_keystrokes("secondary-shift-l");
-    assert_eq!(notice(cx, &studio), tr("sync.wait"));
-
     click(cx, "tool-1");
     click(cx, "allow");
     wait(cx, &studio, |s| session(s) == (false, 0));
@@ -672,6 +668,13 @@ fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
     click(cx, "tick-all");
     click(cx, "summary");
     click(cx, "group-26_kata");
+    // an agent that is at work keeps nobody from a commit or a push
+    studio.update(cx, |s, cx| {
+        s.new_live("27_acara");
+        s.agents.get_mut("27_acara").unwrap().session.busy = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
     click(cx, "do-commit");
     wait(cx, &studio, |s| s.syncing.is_none() && s.git.as_ref().is_some_and(|g| g.ahead == 1));
     assert_eq!(notice(cx, &studio), tr("sync.committed"));
@@ -827,7 +830,7 @@ fn a_failed_turn_is_tried_again_or_given_to_another_agent(cx: &mut TestAppContex
     click(cx, "retry-claude");
     studio.read_with(cx, |s, _| {
         let session = &s.agents["27_acara"].session;
-        assert_eq!((session.agent().id, session.asked.len()), ("claude", 1), "a session of its own");
+        assert_eq!((session.agent().id, session.asked.len()), ("claude", 3), "it goes on in the same session");
     });
 }
 
@@ -1082,4 +1085,91 @@ fn the_questions_of_an_agent_are_answered_in_the_window(cx: &mut TestAppContext)
     click(cx, "reply");
     wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
     assert!(heard().lines().last().unwrap().contains(r#""content":{"q1":["Pear"]}"#), "{}", heard());
+}
+
+#[gpui::test]
+fn the_agent_that_worked_on_an_episode_is_written_down(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let list = || studio::crew::load(&b.ep("27_acara"));
+    let round = |cx: &mut VisualTestContext, file: &str| {
+        fs::write(b.root().join("todo"), format!("{file}\nx")).unwrap();
+        wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1);
+        click(cx, "allow");
+        wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+        later(cx, &studio, |s| s.unwritten().is_empty());
+    };
+    click(cx, "tab-agent");
+    assert!(cx.debug_bounds("crew-26_kata").is_none());
+    click(cx, "task-produce");
+    round(cx, "videos/27_acara/work.txt");
+    let first = list();
+    assert_eq!((first.len(), first[0].agent.as_str(), first[0].task.as_str()), (1, "claude", "produce"));
+    assert!(!first[0].model.is_empty());
+
+    // an answer that changes nothing is no work on the episode
+    write_to_agent(cx, &studio, "Apa isinya?");
+    round(cx, "elsewhere.txt");
+    assert_eq!(list().len(), 1);
+
+    // it stays when the session goes
+    click(cx, "new-session");
+    later(cx, &studio, |s| s.current().is_some_and(|e| e.stints.len() == 1));
+    assert!(cx.debug_bounds("crew-27_acara").is_some());
+    studio.read_with(cx, |s, _| {
+        assert!(!s.agents["27_acara"].session.has_agent());
+        assert_eq!(s.crew_of(s.current().unwrap()), ["claude"]);
+    });
+    assert_eq!(list().len(), 1);
+}
+
+#[gpui::test]
+fn another_agent_goes_on_with_the_work(cx: &mut TestAppContext) {
+    use studio::agent::Item;
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| s.installed = HashSet::from(["claude", "hermes"]));
+    fs::write(b.root().join("todo"), "videos/27_acara/work.txt\nx").unwrap();
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1);
+    click(cx, "allow");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    later(cx, &studio, |s| s.unwritten().is_empty());
+
+    let answers = [
+        r#"{"jsonrpc":"2.0","id": 1,"result":{"agentCapabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","id": 2,"result":{"sessionId":"new"}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"new","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Lanjut"}}}}"#,
+        r#"{"jsonrpc":"2.0","id": 3,"result":{"stopReason":"end_turn"}}"#,
+        r#"{"jsonrpc":"2.0","id": 4,"result":{"stopReason":"end_turn"}}"#,
+    ];
+    fs::write(b.root().join("stream"), answers.join("\n")).unwrap();
+    fs::remove_file(b.root().join("heard")).unwrap();
+    click(cx, "switch-agent");
+    click(cx, "hermes");
+    let session = |cx: &mut VisualTestContext, f: &dyn Fn(&studio::agent::Session) -> bool| studio.read_with(cx, |s, _| f(&s.agents["27_acara"].session));
+    assert!(session(cx, &|s| s.agent().id == "hermes" && s.id.is_none() && matches!(s.items.last(), Some(Item::Handed(n)) if n == "Hermes")));
+    write_to_agent(cx, &studio, "Teruskan");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    let heard = || fs::read_to_string(b.root().join("heard")).unwrap();
+    let first = heard();
+    assert!(!first.contains("session/resume"), "the session of the other one is not its own");
+    for part in ["Another agent worked on this", "- Produce", "hasil.txt", "What the user wants from you:\\n\\nTeruskan"] {
+        assert!(first.contains(part), "{part} is missing in {first}");
+    }
+    // it knows by now
+    write_to_agent(cx, &studio, "Lagi");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    assert_eq!(heard().matches("Another agent worked on this").count(), 1);
+
+    // all of it is there again after a restart, and what each has done stays apart
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| {
+        s.open_root(Some(root), window, cx);
+        let live = &s.agents["27_acara"].session;
+        assert_eq!((live.agent().id, live.id.as_deref(), live.asked.len()), ("hermes", Some("new"), 3));
+        assert!(!studio::crew::has_edited(live));
+        assert_eq!(s.crew_of(s.episodes.iter().find(|e| e.id == "27_acara").unwrap()), ["claude"]);
+    });
 }

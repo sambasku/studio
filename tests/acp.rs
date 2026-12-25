@@ -82,6 +82,7 @@ impl Talk {
 
 fn shown(s: &Session) -> Vec<String> {
     let one = |i: &Item| match i {
+        Item::Handed(who) => format!("handed {who}"),
         Item::Asked(t) => format!("asked {t}"),
         Item::Thought { text, .. } => format!("thought {text}"),
         Item::Said(t) => format!("said {t}"),

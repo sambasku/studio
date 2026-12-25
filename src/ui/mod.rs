@@ -173,6 +173,8 @@ pub struct Studio {
     /// checklist items shown with their whole text
     open_needs: HashSet<String>,
     history: Vec<history::Entry>,
+    /// the agents that signed commits, by episode
+    signed: HashMap<String, Vec<studio::crew::Stint>>,
     open_entries: HashSet<String>,
     git: Option<git::Status>,
     /// the address of the content repository
@@ -195,6 +197,8 @@ pub struct Studio {
     /// what each agent offers, by its id, as far as it was asked
     menus: HashMap<&'static str, studio::models::Menu>,
     choosing: Option<Choosing>,
+    /// the other agents are shown in place of the one that works here
+    switching: bool,
     /// the episode that goes to the Trash when the person says so
     deleting: Option<String>,
     sorting: Option<Sorting>,
@@ -431,6 +435,7 @@ impl Studio {
             all_audio: false,
             open_needs: HashSet::new(),
             history: vec![],
+            signed: HashMap::new(),
             open_entries: HashSet::new(),
             git: None,
             remote: String::new(),
@@ -444,6 +449,7 @@ impl Studio {
             agents: HashMap::new(),
             menus: HashMap::new(),
             choosing: None,
+            switching: false,
             deleting: None,
             sorting: None,
             spaces: None,
@@ -500,10 +506,12 @@ impl Studio {
         self.close_dialogs();
         self.results.clear();
         self.history.clear();
+        self.signed.clear();
         self.log_open = false;
         if self.root.is_none() {
             self.open_settings(window, cx);
         }
+        self.hint(window, cx);
         self.load_doc(window, cx);
         self.inspect_media(cx);
         self.load_history(cx);
@@ -595,16 +603,22 @@ impl Studio {
             let (mut looked, mut fetched) = (Instant::now(), Instant::now());
             loop {
                 cx.background_executor().timer(POLL).await;
-                let Ok(root) = this.read_with(cx, |s, _| s.root.clone()) else { break };
+                let Ok((root, busy)) = this.read_with(cx, |s, _| (s.root.clone(), s.unwritten())) else { break };
                 let Some(root) = root else { continue };
                 let (asked, began) = (root.clone(), Instant::now());
-                let all = cx.background_executor().spawn(async move { episode::load_all(&root) }).await;
+                let all = cx.background_executor().spawn(async move {
+                    // before it is read, so that what is new is written down already
+                    let written: Vec<_> = busy.into_iter().filter(|(id, w)| w.write_down(&root.join("videos").join(id))).map(|(id, w)| (id, w.since)).collect();
+                    (episode::load_all(&root), written)
+                });
+                let (all, written) = all.await;
                 let alive = this.update_in(cx, |s, window, cx| {
                     if s.root.as_ref() != Some(&asked) {
                         return;
                     }
                     s.take(all, window, cx);
                     s.hear_agents(began);
+                    s.is_written(&written, began);
                     s.look_at_library(cx);
                     s.inspect_media(cx);
                     s.follow_disk(window, cx);
@@ -692,7 +706,7 @@ impl Studio {
         }
         self.selected = Some(id);
         self.hint(window, cx);
-        (self.rename, self.all_audio) = (None, false);
+        (self.rename, self.all_audio, self.switching) = (None, false, false);
         self.close_dialogs();
         self.open_needs.clear();
         self.open_entries.clear();

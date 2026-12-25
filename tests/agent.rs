@@ -43,6 +43,7 @@ fn every_step_is_shown_once_and_in_order() {
         .items
         .iter()
         .map(|i| match i {
+            Item::Handed(who) => format!("handed {who}"),
             Item::Asked(t) => format!("asked {t}"),
             Item::Thought { tokens, seconds, .. } => format!("thought {tokens} {}", seconds.is_some()),
             Item::Said(t) => format!("said {}", STREAM.contains(&format!("\"result\": {}}}", serde_json::to_string(t).unwrap()))),
@@ -88,6 +89,7 @@ fn always_allow_leaves_a_question_open() {
 fn a_kept_session_reads_the_same_later() {
     let shown = |s: &Session| -> Vec<String> {
         let one = |i: &Item| match i {
+            Item::Handed(who) => format!("handed {who}"),
             Item::Asked(t) => format!("asked {t}"),
             Item::Said(t) => format!("said {t}"),
             Item::Thought { text, .. } => format!("thought {text}"),

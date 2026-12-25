@@ -29,6 +29,29 @@ pub struct Live {
     /// the episode when it was asked, and when it was done with that
     before: Shape,
     pub ended: Option<Instant>,
+    /// what it is doing, until that is written down
+    work: Option<Unwritten>,
+}
+
+/// Work of an agent that has not changed the episode yet, as far as is known.
+#[derive(Clone)]
+pub struct Unwritten {
+    stint: studio::crew::Stint,
+    pub since: SystemTime,
+    ended: Option<Instant>,
+}
+
+impl Unwritten {
+    /// Returns whether it is written down now. A folder that cannot be written to is no reason to try all the time.
+    pub fn write_down(&self, dir: &Path) -> bool {
+        if !studio::crew::touched(dir, self.since) {
+            return false;
+        }
+        if let Err(e) = studio::crew::add(dir, &self.stint) {
+            log::warn!("{}: who worked on it could not be written: {e}", dir.display());
+        }
+        true
+    }
 }
 
 /// What the person has picked and typed for the question that waits.
@@ -53,7 +76,7 @@ impl Answers {
 impl Live {
     fn new(session: Session, log: Log) -> Self {
         let list = ListState::new(session.items.len(), ListAlignment::Bottom, px(400.));
-        Self { session, run: None, bridge: None, log, list, open: HashSet::new(), form: Answers::default(), since: Instant::now(), turn: 0, before: Shape::default(), ended: None }
+        Self { session, run: None, bridge: None, log, list, open: HashSet::new(), form: Answers::default(), since: Instant::now(), turn: 0, before: Shape::default(), ended: None, work: None }
     }
 
     /// What the episode was made from: the first thing that was said.
@@ -153,14 +176,25 @@ impl Studio {
         live.filter(|l| !l.session.items.is_empty()).map_or(self.settings.agent, |l| l.session.agent())
     }
 
+    /// A test has one agent that is not real, whichever it picks. The real ones cost money and read the whole disk.
+    #[cfg(test)]
+    fn find_program(&self, _: &Agent) -> Option<PathBuf> {
+        self.agent_program.clone()
+    }
+
+    #[cfg(not(test))]
+    fn find_program(&self, agent: &Agent) -> Option<PathBuf> {
+        agent.find()
+    }
+
     pub(super) fn program_of(&self, agent: &Agent) -> Option<PathBuf> {
-        if agent.id == self.settings.agent.id { self.agent_program.clone() } else { agent.find() }
+        if agent.id == self.settings.agent.id { self.agent_program.clone() } else { self.find_program(agent) }
     }
 
     /// The agent for every new session; a session that has begun keeps its own.
     pub(super) fn choose_agent(&mut self, agent: &'static Agent, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.agent = agent;
-        self.agent_program = agent.find();
+        self.agent_program = self.find_program(agent);
         self.check_tools(cx);
         self.hint(window, cx);
         self.save_settings(cx);
@@ -248,8 +282,24 @@ impl Studio {
     pub(super) fn new_live(&mut self, id: &str) {
         let Some(root) = &self.root else { return };
         let log = Log::new(self.settings.home(), root, id);
+        self.keep_crew(id, &log);
         log.clear();
         self.agents.insert(id.into(), Live::new(Session::default(), log));
+    }
+
+    /// A session from before agents were written down goes; that it changed the episode stays.
+    fn keep_crew(&self, id: &str, log: &Log) {
+        let Some(live) = self.agents.get(id).filter(|l| l.session.has_agent() && studio::crew::has_edited(&l.session)) else { return };
+        let Some(ep) = self.episodes.iter().find(|e| e.id == id && !e.is_draft()) else { return };
+        let agent = live.session.agent().id;
+        if ep.stints.iter().any(|s| s.agent == agent) {
+            return;
+        }
+        let Ok(at) = log.file().metadata().and_then(|m| m.modified()) else { return };
+        let task = live.session.asked.last().map_or("message", |(shown, _)| studio::crew::task_of(shown, false));
+        if let Err(e) = studio::crew::add(&ep.dir, &studio::crew::Stint::new(at, agent, &live.session.model, task)) {
+            log::warn!("{id}: who worked on it could not be written: {e}");
+        }
     }
 
     /// The sessions of the last time.
@@ -346,6 +396,9 @@ impl Studio {
                         if worked && !busy {
                             let long = live.since.elapsed() > LONG;
                             live.ended = done.then(Instant::now);
+                            if let Some(w) = &mut live.work {
+                                w.ended = Some(Instant::now());
+                            }
                             log::info!("{ep}: the agent is done, {}", if done { "good" } else { "not good" });
                             if let Some(Item::Ended { ok: false, stopped: false, why, .. }) = live.session.items.last() {
                                 report::problem(&format!("{ep}: the agent ended with an error"), why);
@@ -378,9 +431,16 @@ impl Studio {
         let live = self.agents.get_mut(&id).expect("added above");
         if !live.session.busy {
             (live.before, live.ended) = (before, None);
+            // the script was saved just now, and that was the person
+            let since = SystemTime::now();
+            let task = studio::crew::task_of(shown, id.ends_with('_'));
+            let stint = studio::crew::Stint::new(since, agent.id, "", task);
+            live.work = (id != library::ID).then_some(Unwritten { stint, since, ended: None });
         }
         live.since = Instant::now();
-        let line = live.session.say(shown, text.trim());
+        let handover = live.session.handover(&root);
+        live.session.say(shown, text.trim());
+        let line = studio::agent::told_after(handover.as_deref(), text.trim());
         // later the feed is read back from the log, so that says the same
         live.log.add(&studio::agent::told(shown));
         if text.trim() != shown {
@@ -390,6 +450,27 @@ impl Studio {
         live.list.scroll_to_reveal_item(live.session.items.len());
         self.keep_drawing(cx);
         cx.notify();
+    }
+
+    /// The work on episodes that have a folder. A new one gets it while the agent is at it.
+    pub(super) fn unwritten(&self) -> Vec<(String, Unwritten)> {
+        let with_model = |(id, live): (&String, &Live)| {
+            let mut work = live.work.clone().filter(|_| !id.ends_with('_'))?;
+            work.stint.model = live.session.model.clone();
+            Some((id.clone(), work))
+        };
+        self.agents.iter().filter_map(with_model).collect()
+    }
+
+    /// Forget the work that is written down, and what ended before `looked` without changing anything.
+    pub(super) fn is_written(&mut self, written: &[(String, SystemTime)], looked: Instant) {
+        for (id, live) in &mut self.agents {
+            let over = live.work.as_ref().is_some_and(|w| w.ended.is_some_and(|t| t < looked)) && !live.session.busy;
+            let done = |w: &Unwritten| written.iter().any(|(of, since)| of == id && *since == w.since);
+            if live.work.as_ref().is_some_and(done) || over && !id.ends_with('_') {
+                live.work = None;
+            }
+        }
     }
 
     /// A sound for what the agents finished, once the disk was read again after `looked`.
@@ -408,7 +489,21 @@ impl Studio {
         sounds.into_iter().for_each(|s| self.chime(s));
     }
 
-    /// Ask the same again, or ask it of another agent, which starts from nothing.
+    /// Let another agent go on in this session. It hears what went before together with the next message.
+    pub(super) fn hand_over(&mut self, to: &'static Agent, cx: &mut Context<Self>) {
+        self.switching = false;
+        cx.notify();
+        let Some(id) = self.selected.clone() else { return };
+        let Some(live) = self.agents.get(&id).filter(|l| !l.session.busy && l.session.agent().id != to.id) else { return };
+        self.keep_crew(&id, &live.log);
+        let live = self.agents.get_mut(&id).expect("found above");
+        // the old program is closed, and what it may still say is about nothing
+        (live.run, live.bridge, live.turn) = (None, None, 0);
+        live.hear(studio::agent::made_by(to));
+        log::info!("{id}: {} goes on", to.name);
+    }
+
+    /// Ask the same again, or ask it of another agent, which goes on with what there is.
     pub(super) fn retry(&mut self, with: Option<&'static Agent>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
         let Some(live) = self.agents.get(&id).filter(|l| !l.session.busy) else { return };
@@ -421,8 +516,7 @@ impl Studio {
             text = studio::agent::new_prompt(number, &shown);
         }
         if let Some(agent) = with {
-            self.new_live(&id);
-            self.agents.get_mut(&id).expect("just made").hear(studio::agent::made_by(agent));
+            self.hand_over(agent, cx);
         }
         self.ask_agent(&shown, text, window, cx);
         self.hint(window, cx);
@@ -626,7 +720,20 @@ impl Studio {
             None => (String::new(), DIM),
         };
         let agent = live.map_or(self.settings.agent, |l| l.session.agent());
-        let pills = if live.is_none() { self.agent_pills(cx) } else { vec![] };
+        let mut pills = if live.is_none() { self.agent_pills(cx) } else { vec![] };
+        let others = live.is_some() && !busy && studio::agent::AGENTS.iter().any(|a| a.id != agent.id && self.installed.contains(a.id));
+        if others && self.switching {
+            let all = studio::agent::AGENTS.iter().filter(|a| a.id == agent.id || self.installed.contains(a.id));
+            let one = |a: &'static Agent| {
+                pill(a.id, "", a.name, a.id == agent.id)
+                    .tip(fill("agent.hand.tip", &[("agent", a.name)]))
+                    .click(cx.listener(move |s, _, window, cx| {
+                        s.hand_over(a, cx);
+                        s.hint(window, cx);
+                    }))
+            };
+            pills = all.map(one).collect();
+        }
         let modes = Mode::ALL.map(|m| {
             pill(m.id(), "", m.label(), m == self.settings.mode_of(agent))
                 .tip(m.about(agent))
@@ -654,7 +761,23 @@ impl Studio {
                         _ => icon("spark", 13., YELLOW).into_any_element(),
                     })
                     .map(|d| match pills.is_empty() {
-                        true => d.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(agent.name)),
+                        true => d.child(
+                            div()
+                                .id("switch-agent")
+                                .debug_selector(|| "switch-agent".into())
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(agent.name)
+                                .when(others, |d| {
+                                    d.child(icon("down", 10., DIM)).tip(tr("agent.switch")).click(cx.listener(|s, _, _, cx| {
+                                        s.switching = true;
+                                        cx.notify();
+                                    }))
+                                }),
+                        ),
                         false => d.child(div().flex().gap(px(1.)).children(pills)),
                     })
                     .child(note(status.0).text_color(rgb(status.1)))
@@ -765,6 +888,10 @@ impl Studio {
                     .into_any_element()
             }
             Item::Used(tool) => self.tool_row(i, tool, live.open.contains(&i), cx).into_any_element(),
+            Item::Handed(name) => row()
+                .child(lead("redo", YELLOW))
+                .child(body(12., YELLOW).child(fill("agent.handed", &[("agent", name)])))
+                .into_any_element(),
             Item::Ended { ok, stopped, seconds, why } => {
                 let time = clock(*seconds as f64);
                 let agent = live.session.agent();

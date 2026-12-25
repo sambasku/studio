@@ -3,6 +3,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::*;
 use studio::episode::{Part, Role};
+use studio::crew;
 use studio::history::{Entry, Kind};
 use studio::media::clock;
 use studio::text::{count, day, tr};
@@ -30,7 +31,7 @@ impl Studio {
                             .flex()
                             .flex_col()
                             .gap(px(18.))
-                            .child(about(ep))
+                            .child(about(ep, &self.crew_of(ep)))
                             .child(self.cast(ep)),
                     )
                     .child(self.history_section(cx))
@@ -83,15 +84,16 @@ impl Studio {
     }
 
     fn entry(&self, i: usize, e: &Entry, first: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let key = format!("{:?} {} {}", e.kind, e.label, e.title);
+        let key = format!("{:?} {} {} {:?}", e.kind, e.label, e.title, e.date.filter(|_| e.kind == Kind::Agent));
         let open = self.open_entries.contains(&key);
         let (glyph, color) = match e.kind {
             Kind::Improved => ("spark", YELLOW),
             Kind::Open => ("target", ORANGE),
             Kind::Commit => ("commit", DIM),
+            Kind::Agent => ("terminal", GREEN),
         };
         let under = match e.kind {
-            Kind::Commit => e.who.clone(),
+            Kind::Commit | Kind::Agent => e.who.clone(),
             _ if e.points.len() == 1 => e.points[0].text.clone(),
             _ => count("history.points", e.points.len()),
         };
@@ -142,7 +144,7 @@ impl Studio {
                                     .when(!open, |d| d.one_line())
                                     .child(e.title.clone()),
                             )
-                            .child(note(under).when(!open, |d| d.one_line()).when(open && e.kind != Kind::Commit, |d| d.hidden())),
+                            .child(note(under).when(!open, |d| d.one_line()).when(open && !matches!(e.kind, Kind::Commit | Kind::Agent), |d| d.hidden())),
                     )
                     .when(!e.label.is_empty(), |d| {
                         d.child(chip(e.label.clone()).when(e.kind == Kind::Commit, |d| d.font_family(code())))
@@ -162,14 +164,31 @@ impl Studio {
             })
     }
 
+    /// The agents that worked on an episode, the latest first.
+    pub(super) fn crew_of(&self, ep: &Episode) -> Vec<String> {
+        let mut all = crew::agents(ep.stints.iter().chain(self.signed.get(&ep.id).into_iter().flatten()));
+        // begun by one that has not been written down yet
+        if let Some(live) = self.agents.get(&ep.id).filter(|l| l.session.has_agent() && (ep.is_draft() || crew::has_edited(&l.session))) {
+            let id = live.session.agent().id;
+            if !all.iter().any(|a| a == id) {
+                all.insert(0, id.into());
+            }
+        }
+        all
+    }
+
     /// Read the history of the selected episode again, in the background.
     pub(super) fn load_history(&mut self, cx: &mut Context<Self>) {
         let (Some(root), Some(id)) = (self.root.clone(), self.selected.clone()) else { return };
-        let wanted = id.clone();
-        let work = cx.background_executor().spawn(async move { studio::history::load(&root, &id) });
+        let (wanted, asked) = (id.clone(), root.clone());
+        let work = cx.background_executor().spawn(async move { (studio::history::load(&root, &id), crew::from_git(&root)) });
         cx.spawn(async move |this, cx| {
-            let all = work.await;
+            let (all, signed) = work.await;
             let _ = this.update(cx, |s, cx| {
+                if s.root.as_ref() == Some(&asked) && s.signed != signed {
+                    s.signed = signed;
+                    cx.notify();
+                }
                 if s.selected.as_ref() == Some(&wanted) && s.history != all {
                     s.history = all;
                     cx.notify();
@@ -180,13 +199,17 @@ impl Studio {
     }
 }
 
+pub(super) fn names(crew: &[String]) -> String {
+    crew.iter().map(|id| crew::name(id)).collect::<Vec<_>>().join(", ")
+}
+
 /// A titled part of a page with the number of things in it.
 fn section(glyph: &'static str, title: &'static str, tip: &'static str, n: usize) -> Div {
     let head = div().h(px(24.)).flex().items_center().gap(px(7.)).child(heading(glyph, title, tip));
     div().flex().flex_col().gap(px(2.)).child(head.when(n > 0, |d| d.child(chip(n.to_string()))))
 }
 
-fn about(ep: &Episode) -> impl IntoElement + use<> {
+fn about(ep: &Episode, crew: &[String]) -> impl IntoElement + use<> {
     let fact = |glyph, text: String| {
         div().flex().items_center().gap(px(5.)).child(icon(glyph, 12., DIM)).child(note(text).text_color(rgb(TEXT)))
     };
@@ -196,6 +219,7 @@ fn about(ep: &Episode) -> impl IntoElement + use<> {
         ep.seconds.map(|s| fact("clock", clock(s))),
         ep.music.as_ref().map(|m| fact("music", m.trim_end_matches(".mp3").replace('_', " "))),
         (lines > 0).then(|| fact("words", count("overview.lines", lines))),
+        (!crew.is_empty()).then(|| fact("spark", names(crew))),
     ];
     section("book", tr("overview.about"), "", 0)
         .child(

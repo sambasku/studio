@@ -5,6 +5,7 @@ pub mod agent;
 pub mod assets;
 pub mod chime;
 pub mod codex;
+pub mod crew;
 pub mod episode;
 pub mod form;
 pub mod git;

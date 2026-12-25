@@ -90,10 +90,6 @@ impl Studio {
         work: impl FnOnce(PathBuf) -> Result<String, String> + std::marker::Send + 'static,
     ) {
         let Some(root) = self.root.clone() else { return };
-        // a render or an agent reads the files a pull would change
-        if self.job.is_some() || self.agent_busy() {
-            return self.tell(tr("sync.wait").into(), true, window, cx);
-        }
         if self.syncing.is_some() || !self.save(window, cx) {
             return;
         }
@@ -117,8 +113,10 @@ impl Studio {
     }
 
     pub(super) fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync(Way::Pull, window, cx, |root| {
-            git::pull(&root).map(|n| if n == 0 { tr("sync.up_to_date").into() } else { count("sync.pulled", n) })
+        // a render or an agent reads the files a pull would change; a commit and a push leave them alone
+        let at_work = self.job.is_some() || self.agent_busy();
+        self.sync(Way::Pull, window, cx, move |root| {
+            git::pull(&root, at_work).map(|n| if n == 0 { tr("sync.up_to_date").into() } else { count("sync.pulled", n) })
         });
     }
 
@@ -221,11 +219,18 @@ impl Studio {
 
     fn publish(&mut self, pull_first: bool, window: &mut Window, cx: &mut Context<Self>) {
         if pull_first {
-            self.sync(Way::Sync, window, cx, |root| git::sync(&root).map(|()| tr("sync.synced").into()));
+            let at_work = self.job.is_some() || self.agent_busy();
+            self.sync(Way::Sync, window, cx, move |root| git::sync(&root, at_work).map(|()| tr("sync.synced").into()));
         } else {
             self.sync(Way::Push, window, cx, |root| git::push(&root).map(|()| tr("sync.sent").into()));
         }
         self.finish_send(window);
+    }
+
+    /// An agent or a render is busy with this episode.
+    fn is_worked_on(&self, group: &str) -> bool {
+        let same = |id: &str| id == group || id.ends_with('_') && group.starts_with(id);
+        self.job.as_ref().is_some_and(|j| same(&j.ep)) || self.agents.iter().any(|(id, l)| l.session.busy && same(id))
     }
 
     fn finish_send(&mut self, window: &mut Window) {
@@ -391,6 +396,8 @@ impl Studio {
                     div().id("send-files").flex_1().min_h_0().max_h(px(300.)).px(px(7.)).flex().flex_col().children(rows).scrolls(),
                 )
             })
+            // a commit takes the files as they are now
+            .when(send.chosen.iter().any(|g| self.is_worked_on(g)), |d| d.child(note(tr("sync.at_work")).text_color(rgb(ORANGE))))
             .when(status.ahead > 0, |d| d.child(note(count("sync.push.commits", status.ahead))))
             .when(picked > 0, |d| {
                 d.child(

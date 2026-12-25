@@ -169,6 +169,7 @@ impl Studio {
     fn episode_row(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected.as_ref() == Some(&ep.id);
         let live = ep.stage != Stage::Published;
+        let crew = self.crew_of(ep);
         let agent = self.agents.get(&ep.id);
         let asks = agent.is_some_and(|l| !l.session.asks.is_empty());
         let running = self.job.as_ref().filter(|j| j.ep == ep.id).map(|j| j.started).or(agent.and_then(Live::working));
@@ -204,7 +205,10 @@ impl Studio {
             .on_click(cx.listener(move |s, _, window, cx| {
                 s.select(id.clone(), window, cx);
             }))
-            .tip(format!("{} ({})", ep.title, ep.stage.label()))
+            .tip(match crew.is_empty() {
+                true => format!("{} ({})", ep.title, ep.stage.label()),
+                false => format!("{} ({}) · {}", ep.title, ep.stage.label(), overview_page::names(&crew)),
+            })
             .child(if let Some(started) = running {
                 spinner(13., started).into_any_element()
             } else {
@@ -216,6 +220,11 @@ impl Studio {
                     .min_w_0()
                     .child(div().one_line().when(selected, |d| d.font_weight(FontWeight::MEDIUM)).child(ep.title.clone())),
             )
+            // who worked on it last, and how many others did
+            .children(crew.first().map(|id| {
+                let more = if crew.len() > 1 { format!("+{}", crew.len() - 1) } else { String::new() };
+                div().debug_selector(|| format!("crew-{}", ep.id)).child(chip(format!("{}{more}", studio::crew::short(id))))
+            }))
             // it cannot go on without an answer
             .when(asks, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(ORANGE))))
             .child(
