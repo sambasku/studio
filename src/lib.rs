@@ -12,6 +12,7 @@ pub mod git;
 pub mod history;
 pub mod job;
 pub mod library;
+pub mod maestro;
 pub mod media;
 pub mod models;
 pub mod needs;

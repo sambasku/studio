@@ -112,6 +112,27 @@ Riwayatnya seperti daftar commit di GitHub. Isinya diambil dari `notes.md`, bagi
 
 ![Pemutar video](docs/video.jpg)
 
+#### Ambil layar SambasKu dengan Maestro
+
+Di **Assets > Requirements**, klik **Screenshot** untuk satu gambar PNG atau **Record** untuk rekaman MP4. **Capture missing** meminta agent mengerjakan semua kebutuhan layar yang belum dicentang atau kehilangan file, termasuk yang opsional. Kebutuhan suara dilewati.
+
+Agent membaca `requirement.md`, naskah dan kode di folder `mobile/` untuk menentukan langkahnya. Ikuti prosesnya di **Agent**. Kalau mode izin meminta persetujuan, periksa perintahnya sebelum menyetujui. Studio menjalankan Maestro dan memeriksa format serta orientasi file. Agent diminta meninjau hasilnya sebelum menautkan file ke `input/` dan mencentang barisnya. File lama tetap ada. Buka hasilnya di **Screens** untuk mengecek teks, gerakan, dan durasi.
+
+Pakai mode tamu atau akun demo khusus dengan data fiktif. Jangan masukkan akun pribadi atau mengirim data sungguhan. Kalau layar perlu akses yang belum tersedia, agent diminta membiarkan barisnya terbuka.
+
+**Persiapan sekali di komputer produksi**
+
+1. Pastikan **Settings > Mobile app** menunjuk ke folder kode Flutter. Pasang [Maestro CLI](https://docs.maestro.dev/maestro-cli/how-to-install-maestro-cli), Java 17 atau lebih baru, FFmpeg, Android SDK Platform-Tools dan Android Emulator. Di macOS kamu bisa memasang Maestro dengan `brew install mobile-dev-inc/tap/maestro`. Baris **Maestro** di Settings mengecek keberadaan `maestro`, `adb` dan `ffprobe`.
+2. Buat perangkat Android virtual khusus bernama `SambasKu_Studio` di Android Studio. Gunakan orientasi potret. Jalankan `emulator -avd SambasKu_Studio -port 5584` dan tunggu sampai layar utama muncul.
+3. Dari folder `mobile/`, pasang build staging yang menyembunyikan kontrol debug. Ulangi langkah ini setiap kali kamu ingin merekam perubahan tampilan aplikasi.
+
+   ```sh
+   flutter build apk --debug --flavor staging --dart-define=SCREENSHOT_MODE=true
+   adb -s emulator-5584 install -r -t build/app/outputs/flutter-apk/app-staging-debug.apk
+   ```
+
+Untuk pengambilan berikutnya Studio bisa menyalakan emulator ini tanpa jendela. Kalau port 5584 dipakai emulator lain, tutup emulator itu dan coba lagi. Studio hanya menjalankan paket staging di perangkat khusus ini.
+
 **Make voice** muncul kalau naskahnya sudah ada, belum ada audio, dan VoiceStudio terpasang. Studio membuka VoiceStudio kalau belum terbuka, menyiapkan dan memeriksa teksnya, lalu membuat suara per karakter. Hasilnya langsung dipakai sebagai audio episode dan mengisi butir "Suara" di daftar kebutuhan. Dengarkan dulu sebelum lanjut. Rekaman yang sudah ada tidak pernah diganti; kalau naskah berubah sesudahnya, tombolnya menjadi **Make the voice again**.
 
 ### Script

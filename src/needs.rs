@@ -11,6 +11,7 @@ pub struct Need {
     pub title: String,
     pub detail: String,
     pub required: bool,
+    pub screen: bool,
     pub done: bool,
     pub links: Vec<Link>,
 }
@@ -54,8 +55,18 @@ fn split_number(title: &str) -> (Option<u32>, &str) {
 
 /// The items of a checklist. `files` are the ones the episode has.
 pub fn parse(text: &str, files: &[&Media]) -> Vec<Need> {
-    let read = |line| {
+    let mut audio = false;
+    let read = |line: &str| {
+        if line.starts_with('#') {
+            let section = line.trim_start_matches('#').trim().to_lowercase();
+            audio = ["suara", "audio", "narasi", "voice"].iter().any(|n| section.starts_with(n));
+        }
         let mut need = parse_line(line)?;
+        let title = need.label().to_lowercase();
+        let lower = line.to_lowercase();
+        need.screen = !audio
+            && !["suara", "audio", "take suara", "voice over", "dialog ", "narasi "].iter().any(|n| title.starts_with(n))
+            && !["elevenlabs", "voicestudio", ".mp3", ".wav"].iter().any(|n| lower.contains(n));
         need.links = links(line, need.done, files);
         Some(need)
     };
@@ -121,7 +132,7 @@ fn parse_line(whole: &str) -> Option<Need> {
         (true, Some((_, after))) => after.trim_start_matches([':', '.', ' ']),
         _ => rest,
     };
-    Some(Need { line: whole.to_string(), title: plain(&title), detail: plain(detail), required, done, links: vec![] })
+    Some(Need { line: whole.to_string(), title: plain(&title), detail: plain(detail), required, screen: false, done, links: vec![] })
 }
 
 /// Markdown marks removed: bold, code, and links keep their text.
@@ -180,8 +191,19 @@ pub fn set_done(path: &Path, line: &str, done: bool) -> io::Result<bool> {
 
 /// Say which files answer an item, and tick it.
 pub fn link(path: &Path, line: &str, names: &[String]) -> io::Result<bool> {
+    link_files(path, line, names, &[])
+}
+
+/// Replace broken Studio links on a retake, retaining every file still in the episode.
+pub fn link_capture(path: &Path, need: &Need, names: &[String]) -> io::Result<bool> {
+    let lost: Vec<_> = need.links.iter().filter(|l| l.ours && l.file.is_none()).map(|l| l.name.as_str()).collect();
+    link_files(path, &need.line, names, &lost)
+}
+
+fn link_files(path: &Path, line: &str, names: &[String], lost: &[&str]) -> io::Result<bool> {
     change(path, line, |l| {
         let mut all = split_files(l).1;
+        all.retain(|name| !lost.contains(name));
         all.extend(names.iter().map(String::as_str).filter(|n| !n.contains('`')));
         let mut seen = std::collections::HashSet::new();
         all.retain(|n| seen.insert(*n));

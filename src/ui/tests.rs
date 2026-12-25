@@ -173,6 +173,16 @@ fn a_file_dropped_on_an_episode_goes_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn capture_missing_opens_the_episode_agent(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    click(cx, "capture-all");
+    wait(cx, &studio, |s| s.agents.get("27_acara").is_some_and(|l| !l.session.asks.is_empty()));
+    assert!(studio.read_with(cx, |s, _| s.tab == Tab::Agent && s.agents["27_acara"].clue() == tr("capture.all")));
+    assert_eq!(fs::read_to_string(b.ep("27_acara").join("requirement.md")).unwrap(), NEEDS);
+}
+
+#[gpui::test]
 fn a_file_dropped_on_the_checklist_is_named_and_ticked(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);

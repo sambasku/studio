@@ -125,7 +125,11 @@ pub fn tool_path() -> OsString {
         let last = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/snap/bin"].map(PathBuf::from).into_iter();
         first.chain(user).chain(own).chain(last).collect()
     };
-    let all = all.into_iter().filter(|p| !p.as_os_str().is_empty());
+    let sdk = env::var_os("ANDROID_HOME").or_else(|| env::var_os("ANDROID_SDK_ROOT"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(if MAC { "Library/Android/sdk" } else if WINDOWS { "AppData/Local/Android/Sdk" } else { "Android/Sdk" }));
+    let android = [home.join(".maestro/bin"), sdk.join("platform-tools"), sdk.join("emulator")];
+    let all = all.into_iter().chain(android).filter(|p| !p.as_os_str().is_empty());
     env::join_paths(all).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
 

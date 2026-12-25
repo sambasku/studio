@@ -72,6 +72,9 @@ pub fn check(root: &Path, agent: &Agent) -> Vec<Check> {
         new(tr("setup.python"), tr("setup.python.tip"), true, python(root), Some(FIX_PYTHON)),
         new("Whisper", tr("setup.whisper.tip"), true, whisper(root), Some(FIX_WHISPER)),
         new(tr("setup.music"), tr("setup.music.tip"), true, music(root), None),
+        new("Maestro", tr("setup.maestro.tip"), false, crate::maestro::missing_tool()
+            .map_or_else(|| Ok(tr("setup.maestro.ok").into()), |tool| Err(fill("setup.maestro.missing", &[("tool", tool)]))),
+            (system::MAC && system::find("maestro").is_none()).then_some("brew install mobile-dev-inc/tap/maestro")),
         new("VoiceStudio", tr("setup.voicestudio.tip"), false, voicestudio(), None),
         new("Tesseract", tr("setup.tesseract.tip"), false, tesseract(), FIX_TESSERACT),
         new(tr("setup.map"), tr("setup.map.tip"), false, map(root), None),

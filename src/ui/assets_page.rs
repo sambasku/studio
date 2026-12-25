@@ -3,6 +3,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::*;
 use studio::episode::{Audio, Media, Place, VIDEO, has_ext};
+use studio::maestro::{self, Capture};
 use studio::media::{clock, size};
 use studio::needs::{Link, Need};
 use studio::pipeline::State;
@@ -459,7 +460,31 @@ impl Studio {
             })
     }
 
+    fn capture(&mut self, what: Capture, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ep) = self.current() else { return };
+        if ep.is_draft() || self.agents.get(&ep.id).is_some_and(|l| l.session.busy) {
+            return self.tell(tr("capture.busy").into(), false, window, cx);
+        }
+        #[cfg(not(test))]
+        if let Some(tool) = maestro::missing_tool() {
+            return self.fail(fill("capture.missing", &[("tool", tool)]), "", cx);
+        }
+        let exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(e) => return self.fail(tr("capture.path").into(), &e.to_string(), cx),
+        };
+        let Some(prompt) = maestro::prompt(ep, what, index, &exe) else { return };
+        let shown = match what {
+            Capture::Screenshot => tr("capture.shot"),
+            Capture::Recording => tr("capture.record"),
+            Capture::Missing => tr("capture.all"),
+        };
+        let label = index.map_or_else(|| shown.to_string(), |i| format!("{shown} · {}", ep.needs[i].label()));
+        self.ask_agent(&label, prompt, window, cx);
+    }
+
     fn needs_section(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let missing = ep.needs.iter().filter(|n| maestro::missing(n)).count();
         let done = ep.needs.iter().filter(|n| n.done).count();
         let rows: Vec<_> = ep.needs.iter().enumerate().map(|(i, n)| self.need_row(i, n, cx)).collect();
         let lines: Vec<String> = ep.needs.iter().map(|n| n.line.clone()).collect();
@@ -489,6 +514,17 @@ impl Studio {
                     }),
             )
             .when(ep.needs.is_empty(), |d| d.child(note(tr("needs.none"))))
+            .when(ep.needs.iter().any(|n| n.screen), |d| {
+                d.child(
+                    div().flex().items_center().gap(px(6.)).py(px(3.))
+                        .child(icon("phone", 13., YELLOW))
+                        .child(note(tr("capture.title")).text_color(rgb(TEXT)))
+                        .child(div().flex_1())
+                        .child(button("capture-all", tr("capture.all"), Some("spark"), Look::Plain)
+                            .tip(tr("capture.all.tip"))
+                            .click_if(missing > 0, cx.listener(|s, _, window, cx| s.capture(Capture::Missing, None, window, cx)))),
+                )
+            })
             // until it has been done once
             .when(!ep.needs.is_empty() && ep.needs.iter().all(|n| n.links.is_empty()), |d| {
                 d.child(div().flex().items_center().gap(px(6.)).child(icon("link", 11., DIM)).child(note(tr("needs.hint"))))
@@ -566,6 +602,16 @@ impl Studio {
                                 cx.notify();
                             })),
                     )
+                    .when(n.screen && (maestro::missing(n) || open), |d| {
+                        d.child(div().flex().items_center().gap(px(3.)).mt(px(3.)).children([
+                            button(("capture-shot", i), tr("capture.shot"), Some("image"), Look::Quiet)
+                                .tip(tr("capture.shot.tip"))
+                                .click(cx.listener(move |s, _, window, cx| s.capture(Capture::Screenshot, Some(i), window, cx))),
+                            button(("capture-record", i), tr("capture.record"), Some("film"), Look::Quiet)
+                                .tip(tr("capture.record.tip"))
+                                .click(cx.listener(move |s, _, window, cx| s.capture(Capture::Recording, Some(i), window, cx))),
+                        ]))
+                    })
                     .children(files),
             )
             .child(
