@@ -25,6 +25,10 @@ impl Studio {
         }
         self.close_dialogs();
         self.check_tools(cx);
+        // right after the start the folder was not compared with git yet
+        if let Some(root) = self.root.as_ref().filter(|_| self.remote.is_empty()) {
+            self.remote = git::remote(root).unwrap_or_default();
+        }
         let shown = if self.root.is_some() { self.remote.clone() } else { git::CONTENT.to_string() };
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(git::CONTENT).default_value(shown));
         let sub = cx.subscribe_in(&address, window, |s, _, e: &InputEvent, window, cx| match e {
@@ -58,7 +62,7 @@ impl Studio {
         cx.notify();
     }
 
-    /// Which of the production requirements this Mac meets.
+    /// Which of the production requirements this computer meets.
     fn tools_field(&self, p: &Prefs, cx: &mut Context<Self>) -> Div {
         let (met, all) = studio::tools::ready(&self.tools);
         let holes = [("n", met.to_string()), ("all", all.to_string())];
@@ -101,9 +105,9 @@ impl Studio {
         div().flex().flex_col().gap(px(3.)).child(head).children(rows)
     }
 
-    pub(super) fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_settings(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = self.settings.save() {
-            self.tell(fill("settings.not_saved", &[("why", &assets::reason(&e))]), true, window, cx);
+            self.fail(fill("settings.not_saved", &[("why", &assets::reason(&e))]), "", cx);
         }
     }
 
@@ -139,7 +143,7 @@ impl Studio {
             return self.tell(tr("settings.busy").into(), true, window, cx);
         }
         self.settings.content = Some(folder.clone());
-        self.save_settings(window, cx);
+        self.save_settings(cx);
         self.open_root(Some(folder), window, cx);
         self.prefs = None;
         self.focus.focus(window);
@@ -198,7 +202,7 @@ impl Studio {
                             if ok {
                                 s.use_content(to.clone(), window, cx);
                             } else {
-                                s.tell(fill("settings.clone_failed", &[("why", &last)]), true, window, cx);
+                                s.fail(fill("settings.clone_failed", &[("why", &last)]), "", cx);
                             }
                         }
                     }
@@ -237,8 +241,7 @@ impl Studio {
         let field = |glyph, title, tip| div().flex().flex_col().gap(px(5.)).child(heading(glyph, title, tip));
         let line = || div().flex().items_center().gap(px(8.)).min_h(px(28.));
         let typed = p.address.read(cx).value().trim().to_string();
-        let home = std::env::var("HOME").unwrap_or_default();
-        let folder = self.root.as_ref().map(|r| r.to_string_lossy().replacen(&home, "~", 1));
+        let folder = self.root.as_ref().map(|r| system::tidy(r));
 
         let content = field("folder", tr("settings.folder"), tr("settings.folder.tip")).child(
             line()
@@ -272,7 +275,7 @@ impl Studio {
                 }),
             ),
             (None, true) => button("save-address", if p.checking { tr("settings.checking") } else { tr("settings.save") }, Some("check"), Look::Plain)
-                .click_if(!p.checking && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx))),
+                .click_if(!p.checking && !typed.is_empty() && typed != self.remote, cx.listener(|s, _, window, cx| s.change_address(window, cx))),
         };
         let repo = field("branch", tr("settings.repo"), tr("settings.repo.tip"))
             .child(
@@ -285,18 +288,18 @@ impl Studio {
         let found = self.agent_program.is_some();
         let agents = studio::agent::AGENTS.iter().map(|a| {
             let on = a.id == self.settings.agent.id;
-            pill(a.id, "spark", a.name, on).click(cx.listener(move |s, _, window, cx| {
+            pill(a.id, "spark", a.name, on).click(cx.listener(move |s, _, _, cx| {
                 s.settings.agent = a;
                 s.agent_program = a.find();
                 s.check_tools(cx);
-                s.save_settings(window, cx);
+                s.save_settings(cx);
                 cx.notify();
             }))
         });
         let modes = Mode::ALL.map(|m| {
-            pill(m.id(), "target", m.label(), m == self.settings.mode).tip(m.about()).click(cx.listener(move |s, _, window, cx| {
+            pill(m.id(), "target", m.label(), m == self.settings.mode).tip(m.about()).click(cx.listener(move |s, _, _, cx| {
                 s.settings.mode = m;
-                s.save_settings(window, cx);
+                s.save_settings(cx);
                 cx.notify();
             }))
         });
@@ -341,6 +344,7 @@ impl Studio {
             .child(repo)
             .child(agent)
             .when(self.root.is_some(), |d| d.child(self.tools_field(p, cx)))
+            .children(self.help_fields(cx))
     }
 }
 

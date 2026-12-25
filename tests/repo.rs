@@ -1,4 +1,6 @@
 //! Pull, push and history against a real git, with a bare repository in a temporary folder standing in for GitHub.
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,21 +22,21 @@ fn write(dir: &Path, path: &str, body: &str) {
 
 struct Pair {
     _dir: tempfile::TempDir,
-    /// this Mac, and somebody else's
+    /// this computer, and somebody else's
     here: PathBuf,
     there: PathBuf,
 }
 
 fn pair() -> Pair {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = common::real(dir.path());
     let hub = root.join("hub/content.git");
     fs::create_dir_all(&hub).unwrap();
     run(&hub, &["init", "--quiet", "--bare", "--initial-branch=main"]);
     let (here, there) = (root.join("here"), root.join("there"));
     for (i, d) in [&here, &there].into_iter().enumerate() {
         run(&root, &["clone", "--quiet", hub.to_str().unwrap(), d.to_str().unwrap()]);
-        for (k, v) in [("user.name", "Tes"), ("user.email", "tes@example.com"), ("commit.gpgsign", "false")] {
+        for (k, v) in [("user.name", "Tes"), ("user.email", "tes@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
             run(d, &["config", k, v]);
         }
         if i == 0 {
@@ -94,7 +96,10 @@ fn push_sends_only_the_chosen_files() {
     assert_eq!(groups, [("engine", true), ("notes.md", false), ("27_acara", false), ("27_acara", true)]);
 
     let mine: Vec<String> = changes.iter().filter(|c| c.group() == "27_acara").map(|c| c.path.clone()).collect();
-    git::send(&p.here, "Update 27_acara", &mine).unwrap();
+    git::commit(&p.here, "Update 27_acara", &mine).unwrap();
+    assert_eq!(git::status(&p.here).unwrap().ahead, 1);
+    assert!(git::push(&p.here).is_err(), "push must not pull or overwrite upstream");
+    git::sync(&p.here).unwrap();
     let sent = run(&p.here, &["show", "--name-only", "--format=%s", "HEAD"]);
     assert_eq!(sent, "Update 27_acara\n\nvideos/27_acara/input/layar satu [x].png\nvideos/27_acara/narasi.md");
     let left = git::status(&p.here).unwrap();
@@ -109,7 +114,8 @@ fn push_sends_only_the_chosen_files() {
 fn a_deleted_file_is_sent_too() {
     let p = pair();
     fs::remove_file(p.here.join("notes.md")).unwrap();
-    git::send(&p.here, "Remove notes", &["notes.md".into()]).unwrap();
+    git::commit(&p.here, "Remove notes", &["notes.md".into()]).unwrap();
+    git::push(&p.here).unwrap();
     run(&p.there, &["pull", "--quiet"]);
     assert!(!p.there.join("notes.md").exists());
 }
@@ -119,7 +125,8 @@ fn commits_that_clash_are_kept_and_nothing_is_forced() {
     let p = pair();
     p.there_writes("notes.md", "punya orang\n");
     write(&p.here, "notes.md", "punyaku\n");
-    let why = git::send(&p.here, "Mine", &["notes.md".into()]).unwrap_err();
+    git::commit(&p.here, "Mine", &["notes.md".into()]).unwrap();
+    let why = git::sync(&p.here).unwrap_err();
     assert!(why.contains(tr("git.clash")), "{why}");
     assert_eq!(fs::read_to_string(p.here.join("notes.md")).unwrap(), "punyaku\n");
     assert_eq!(run(&p.here, &["log", "-1", "--format=%s"]), "Mine");

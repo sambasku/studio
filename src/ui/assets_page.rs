@@ -187,7 +187,7 @@ impl Studio {
                     .when(playing.is_none(), |d| d.hover(|s| s.bg(rgb(LINE))))
                     .tip(tr(if running { "audio.pause" } else { "audio.play" }))
                     .child(pop(if running { "pause" } else { "play" }, 12., if playing.is_some() { INK } else { TEXT }))
-                    .click(cx.listener(move |s, _, window, cx| s.toggle_play(&play, window, cx))),
+                    .click(cx.listener(move |s, _, _, cx| s.toggle_play(&play, cx))),
             )
             .child(
                 div()
@@ -252,8 +252,8 @@ impl Studio {
     }
 
     /// How far the sound is; click or drag to go somewhere else.
-    fn progress(&self, p: &Player, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        fade(self.track(p.position(), p.length, cx).pl(px(30.)).pb(px(7.)), "progress-in")
+    pub(super) fn progress(&self, p: &Player, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        fade(self.track(p.time().0, p.time().1, cx).pl(px(30.)).pb(px(7.)), "progress-in")
     }
 
     /// The time, a bar to click or drag, and the length.
@@ -580,7 +580,7 @@ impl Studio {
             })
             .when_some(path, |d, path| {
                 d.click(cx.listener(move |s, _, window, cx| {
-                    if sound { s.toggle_play(&path, window, cx) } else { s.view_file(path.clone(), window, cx) }
+                    if sound { s.toggle_play(&path, cx) } else { s.view_file(path.clone(), window, cx) }
                 }))
             })
     }
@@ -601,14 +601,13 @@ impl Studio {
         };
         let (before, after) = (step("previous", "left", tr("viewer.previous"), -1), step("next", "right", tr("viewer.next"), 1));
         let picture = if movie {
-            // macOS draws the video over this empty place
             div()
                 .id("video-place")
                 .debug_selector(|| "video-place".into())
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .children(self.video.clone().map(|v| canvas(move |b, window, _| v.place(b, window), |_, _, _, _| {}).size_full()))
+                .children(self.video.as_ref().map(|v| v.picture()))
                 .click(cx.listener(|s, _, _, cx| {
                     cx.stop_propagation();
                     s.toggle_video(cx)
@@ -620,7 +619,8 @@ impl Studio {
         };
         let controls = video.map(|v| {
             let ((now, length), playing) = (v.time(), v.playing());
-            let button = icon_button("play-video", if playing { "pause" } else { "play" }, tr(if playing { "audio.pause" } else { "audio.play" }));
+            let (glyph, tip) = if playing { ("pause", tr("audio.pause")) } else { ("play", tr("audio.play")) };
+            let button = lit_button("play-video", glyph, tip, TEXT);
             div()
                 .flex()
                 .items_center()

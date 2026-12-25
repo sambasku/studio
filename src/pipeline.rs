@@ -1,7 +1,9 @@
 //! The production order of engine/README.md as steps that can be run, with their state read from the files
 //! each step leaves in work/. The commands are the documented ones; no engine logic is repeated here.
+use crate::chime::Chime;
 use crate::episode::{Episode, files, version};
 use crate::job::Cmd;
+use crate::system;
 use crate::text::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -157,8 +159,19 @@ fn scene_script(what: &str) -> Vec<String> {
     vec!["work/scripts/render_video.py".into(), what.into()]
 }
 
+impl Step {
+    /// The sound for a step at the end of a run: a video is there, or the voice is ready.
+    pub fn sound(self) -> Option<Chime> {
+        match self {
+            Self::Render | Self::Assemble | Self::Captions => Some(Chime::Render),
+            Self::Pauses => Some(Chime::Narration),
+            _ => None,
+        }
+    }
+}
+
 pub fn python(root: &Path) -> Result<PathBuf, String> {
-    let p = root.join(".venv-video/bin/python");
+    let p = system::venv_python(&root.join(".venv-video"));
     p.is_file().then_some(p).ok_or_else(|| tr("blocked.python").into())
 }
 
@@ -167,8 +180,12 @@ pub(crate) fn whisper_python() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SAMBASKU_WHISPER_PYTHON") {
         return Some(p.into());
     }
-    let versions = PathBuf::from(std::env::var_os("HOME")?).join(".pyenv/versions");
-    fs::read_dir(versions).ok()?.flatten().find_map(|v| {
+    if system::WINDOWS {
+        let versions = system::home().join(".pyenv/pyenv-win/versions");
+        let mut all = fs::read_dir(versions).ok()?.flatten();
+        return all.find(|v| v.path().join("Lib/site-packages/whisper").is_dir()).map(|v| v.path().join("python.exe"));
+    }
+    fs::read_dir(system::home().join(".pyenv/versions")).ok()?.flatten().find_map(|v| {
         let lib = fs::read_dir(v.path().join("lib")).ok()?.flatten();
         lib.into_iter()
             .any(|d| d.path().join("site-packages/whisper").is_dir())

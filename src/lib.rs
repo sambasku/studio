@@ -2,16 +2,21 @@
 //! The window lives in `main.rs` and `ui/`.
 pub mod agent;
 pub mod assets;
+pub mod chime;
 pub mod episode;
 pub mod git;
 pub mod history;
 pub mod job;
-pub mod log;
+pub mod library;
 pub mod media;
 pub mod needs;
 pub mod pasteboard;
 pub mod pipeline;
+pub mod report;
+pub mod sessions;
 pub mod settings;
+pub mod stream;
+pub mod system;
 pub mod text;
 pub mod tools;
 

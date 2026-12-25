@@ -50,8 +50,8 @@ pub fn is_repo(root: &Path) -> bool {
 }
 
 fn command(root: &Path) -> Command {
-    let mut c = Command::new("/usr/bin/env");
-    c.arg("git").arg("-C").arg(root).stdin(Stdio::null()).env("PATH", crate::media::tool_path());
+    let mut c = crate::system::program("git");
+    c.arg("-C").arg(root);
     for (name, value) in ENV {
         c.env(name, value);
     }
@@ -158,19 +158,19 @@ pub fn fetch(root: &Path) -> Result<(), String> {
 
 /// Bring in what is new on GitHub. Returns how many commits came in.
 pub fn pull(root: &Path) -> Result<usize, String> {
-    ready(root)?;
+    ready(root, true)?;
     fetch(root)?;
     integrate(root)
 }
 
 /// The status, unless the folder is in the middle of something that has to be finished by hand.
-fn ready(root: &Path) -> Result<Status, String> {
+fn ready(root: &Path, require_upstream: bool) -> Result<Status, String> {
     let s = status(root)?;
     let git = root.join(run(root, &["rev-parse", "--git-dir"])?.trim());
     if s.conflict || ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| git.join(f).exists()) {
         return Err(tr("git.unfinished").into());
     }
-    if s.upstream.is_none() {
+    if require_upstream && s.upstream.is_none() {
         return Err(fill("git.no_upstream", &[("branch", &s.branch)]));
     }
     Ok(s)
@@ -197,31 +197,42 @@ fn integrate(root: &Path) -> Result<usize, String> {
     Ok(s.behind)
 }
 
-/// Commit the chosen files, take in what is new on GitHub, and push.
-pub fn send(root: &Path, message: &str, paths: &[String]) -> Result<(), String> {
-    let s = ready(root)?;
+/// Record only the selected paths, even when other files are staged.
+pub fn commit(root: &Path, message: &str, paths: &[String]) -> Result<(), String> {
+    let s = ready(root, false)?;
     let chosen: Vec<&Change> = s.changes.iter().filter(|c| paths.contains(&c.path)).collect();
-    if !chosen.is_empty() {
-        let large = |c: &&&Change| fs::metadata(root.join(&c.path)).is_ok_and(|m| m.len() > TOO_LARGE);
-        if let Some(c) = chosen.iter().find(large) {
-            return Err(fill("git.too_large", &[("file", &c.path)]));
-        }
-        let names = |list: Vec<&&Change>| list.into_iter().map(|c| c.path.clone()).collect::<Vec<_>>();
-        let unstaged = names(chosen.iter().filter(|c| c.unstaged).collect());
-        if !unstaged.is_empty() {
-            run_on(root, &["add", "--all"], &unstaged)?;
-        }
-        // --only leaves what someone else has staged out of this commit
-        run_on(root, &["commit", "--quiet", "--only", "--message", message], &names(chosen.iter().collect()))?;
+    if chosen.is_empty() {
+        return Err(tr("sync.no_changes").into());
     }
-    let push = || {
-        fetch(root)?;
-        integrate(root)?;
-        let upstream = s.upstream.as_deref().unwrap_or_default();
-        let (remote, branch) = upstream.split_once('/').unwrap_or(("origin", &s.branch));
-        run(root, &["push", "--quiet", remote, &format!("HEAD:refs/heads/{branch}")])
-    };
-    push().map(drop).map_err(|why| if chosen.is_empty() { why } else { fill("git.committed_only", &[("why", &why)]) })
+    let large = |c: &&&Change| fs::metadata(root.join(&c.path)).is_ok_and(|m| m.len() > TOO_LARGE);
+    if let Some(c) = chosen.iter().find(large) {
+        return Err(fill("git.too_large", &[("file", &c.path)]));
+    }
+    let names = |list: Vec<&&Change>| list.into_iter().map(|c| c.path.clone()).collect::<Vec<_>>();
+    let unstaged = names(chosen.iter().filter(|c| c.unstaged).collect());
+    if !unstaged.is_empty() {
+        run_on(root, &["add", "--all"], &unstaged)?;
+    }
+    // --only leaves what someone else has staged out of this commit
+    run_on(root, &["commit", "--quiet", "--only", "--message", message], &names(chosen.iter().collect()))?;
+    Ok(())
+}
+
+/// Publish existing commits without pulling or staging working files.
+pub fn push(root: &Path) -> Result<(), String> {
+    let s = ready(root, true)?;
+    let upstream = s.upstream.as_deref().unwrap_or_default();
+    let (remote, branch) = upstream.split_once('/').unwrap_or(("origin", &s.branch));
+    run(root, &["push", "--quiet", remote, &format!("HEAD:refs/heads/{branch}")]).map(drop)
+}
+
+/// Integrate upstream first. Never include uncommitted changes.
+pub fn sync(root: &Path) -> Result<(), String> {
+    pull(root)?;
+    if status(root)?.ahead > 0 {
+        push(root)?;
+    }
+    Ok(())
 }
 
 // -------------------------------------------------------------------- where the repository lives
@@ -280,6 +291,7 @@ pub fn clone(url: &str, parent: &Path) -> Result<(Cmd, PathBuf), String> {
     if name.is_empty() || to.exists() {
         return Err(fill("git.folder_taken", &[("folder", &to.to_string_lossy())]));
     }
-    let args = ["git", "clone", "--progress", "--", url, &name].map(String::from).to_vec();
-    Ok((Cmd { program: "/usr/bin/env".into(), args, cwd: parent.into() }, to))
+    // the engine compares and rewrites lines, so they end the same on every system
+    let args = ["clone", "--config", "core.autocrlf=false", "--progress", "--", url, &name].map(String::from).to_vec();
+    Ok((Cmd { program: "git".into(), args, cwd: parent.into() }, to))
 }

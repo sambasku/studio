@@ -10,7 +10,8 @@ pub const LOOK: Duration = Duration::from_secs(5);
 pub const FETCH: Duration = Duration::from_secs(300);
 
 pub struct Send {
-    message: Entity<InputState>,
+    pub(super) message: Entity<InputState>,
+    generated: Option<String>,
     /// episodes and folders that go along
     pub chosen: HashSet<String>,
     _sub: Subscription,
@@ -19,6 +20,8 @@ pub struct Send {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Way {
     Pull,
+    Commit,
+    Sync,
     Push,
 }
 
@@ -32,6 +35,14 @@ fn groups(changes: &[Change]) -> Vec<(String, Vec<&Change>)> {
         }
     }
     all
+}
+
+fn new_episode(files: &[&Change]) -> bool {
+    files.iter().any(|c| c.new && c.path.ends_with("/narasi.md"))
+}
+
+fn commit_title(new: bool, names: &str) -> String {
+    fill(if new { "sync.add" } else { "sync.update" }, &[("names", names)])
 }
 
 impl Studio {
@@ -63,8 +74,9 @@ impl Studio {
         }
         let work = cx.background_executor().spawn(async move { git::fetch(&root) });
         cx.spawn(async move |this, cx| {
-            if work.await.is_ok() {
-                let _ = this.update(cx, |s, cx| s.look_at_git(cx));
+            match work.await {
+                Ok(_) => drop(this.update(cx, |s, cx| s.look_at_git(cx))),
+                Err(why) => log::info!("nothing from GitHub: {why}"),
             }
         })
         .detach();
@@ -96,7 +108,7 @@ impl Studio {
                 s.load_history(cx);
                 match done {
                     Ok(text) => s.tell(text, false, window, cx),
-                    Err(why) => s.tell(why, true, window, cx),
+                    Err(why) => s.fail(why, "", cx),
                 }
             })
         })
@@ -116,20 +128,17 @@ impl Studio {
             return;
         }
         let Some(status) = &self.git else { return self.tell(tr("sync.no_repo").into(), true, window, cx) };
-        if status.changes.is_empty() && status.ahead == 0 {
-            return self.tell(tr("sync.nothing").into(), false, window, cx);
-        }
         let mine = |c: &&Change| Some(c.group()) == self.selected.as_deref();
         let chosen: HashSet<String> = status.changes.iter().find(mine).map(|c| c.group().to_string()).into_iter().collect();
         self.close_dialogs();
         let message = cx.new(|cx| InputState::new(window, cx));
         message.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe_in(&message, window, |s, _, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => s.push(window, cx),
+            InputEvent::PressEnter { .. } => s.commit(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         });
-        self.send = Some(Send { message, chosen, _sub: sub });
+        self.send = Some(Send { message, generated: None, chosen, _sub: sub });
         cx.notify();
     }
 
@@ -138,20 +147,88 @@ impl Studio {
         let all = self.git.as_ref().map(|g| groups(&g.changes)).unwrap_or_default();
         let picked: Vec<_> = all.iter().filter(|(name, _)| chosen.contains(name)).collect();
         let names = picked.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        let new = picked.iter().all(|(_, list)| list.iter().any(|c| c.new && c.path.ends_with("/narasi.md")));
-        format!("{} {names}", if new { "Add" } else { "Update" })
+        let new = picked.iter().all(|(_, list)| new_episode(list));
+        commit_title(new, &names)
     }
 
-    fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What changed in the ticked files: "Update 27_acara (narasi.md, caption.txt, input: 4 files)".
+    fn summary(changes: &[Change], chosen: &HashSet<String>) -> String {
+        let all = groups(changes);
+        let one = |(name, list): &(String, Vec<&Change>)| {
+            // files by the folder they are in, inside the episode or top folder
+            let mut parts: Vec<(&str, Vec<&str>)> = vec![];
+            for c in list {
+                let path = c.path.strip_prefix("videos/").unwrap_or(&c.path);
+                let path = path.strip_prefix(name.as_str()).unwrap_or(path).trim_start_matches('/');
+                let (dir, file) = path.split_once('/').unwrap_or(("", path));
+                match parts.iter_mut().find(|(d, _)| *d == dir) {
+                    Some((_, files)) => files.push(file),
+                    None => parts.push((dir, vec![file])),
+                }
+            }
+            let part = |(dir, files): &(&str, Vec<&str>)| match files.len() {
+                n if n > 3 && dir.is_empty() => count("sync.files", n),
+                n if n > 3 => format!("{dir}: {}", count("sync.files", n)),
+                _ if dir.is_empty() => files.join(", "),
+                _ => files.iter().map(|f| format!("{dir}/{f}")).collect::<Vec<_>>().join(", "),
+            };
+            let what = parts.iter().map(part).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ");
+            let title = commit_title(new_episode(list), name);
+            if what.is_empty() { title } else { format!("{title} ({what})") }
+        };
+        all.iter().filter(|(name, _)| chosen.contains(name)).map(one).collect::<Vec<_>>().join("; ")
+    }
+
+    fn write_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(send), Some(status)) = (&mut self.send, &self.git) else { return };
+        let text = Self::summary(&status.changes, &send.chosen);
+        send.generated = Some(text.clone());
+        send.message.update(cx, |i, cx| i.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(send) = &mut self.send
+            && let Some(previous) = send.generated.take()
+            && send.message.read(cx).value().as_str() == previous
+        {
+            self.write_summary(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Tick everything, or nothing when everything is ticked.
+    fn tick_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all: HashSet<String> = self.git.iter().flat_map(|g| &g.changes).map(|c| c.group().to_string()).collect();
+        if let Some(send) = &mut self.send {
+            send.chosen = if all.is_subset(&send.chosen) { HashSet::new() } else { all };
+        }
+        self.selection_changed(window, cx);
+    }
+
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(send), Some(status)) = (&self.send, &self.git) else { return };
         let paths: Vec<String> =
             status.changes.iter().filter(|c| send.chosen.contains(c.group())).map(|c| c.path.clone()).collect();
-        if paths.is_empty() && status.ahead == 0 {
+        if paths.is_empty() {
             return;
         }
         let typed = send.message.read(cx).value().trim().to_string();
         let message = if typed.is_empty() { self.usual_message(&send.chosen) } else { typed };
-        self.sync(Way::Push, window, cx, move |root| git::send(&root, &message, &paths).map(|()| tr("sync.sent").into()));
+        self.sync(Way::Commit, window, cx, move |root| git::commit(&root, &message, &paths).map(|()| tr("sync.committed").into()));
+        self.finish_send(window);
+    }
+
+    fn publish(&mut self, pull_first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if pull_first {
+            self.sync(Way::Sync, window, cx, |root| git::sync(&root).map(|()| tr("sync.synced").into()));
+        } else {
+            self.sync(Way::Push, window, cx, |root| git::push(&root).map(|()| tr("sync.sent").into()));
+        }
+        self.finish_send(window);
+    }
+
+    fn finish_send(&mut self, window: &mut Window) {
         if self.syncing.is_some() {
             self.send = None;
             self.focus.focus(window);
@@ -165,6 +242,8 @@ impl Studio {
         let name = name.rsplit('/').next().unwrap_or_default().to_string();
         let label = match self.syncing {
             Some((Way::Pull, _)) => tr("sync.pulling").to_string(),
+            Some((Way::Commit, _)) => tr("sync.committing").to_string(),
+            Some((Way::Sync, _)) => tr("sync.syncing").to_string(),
             Some((Way::Push, _)) => tr("sync.pushing").to_string(),
             None if !known && self.root.as_deref().is_some_and(git::is_repo) => "...".into(),
             None if !known => tr("sync.no_repo").to_string(),
@@ -222,7 +301,7 @@ impl Studio {
                     .click_if(idle, cx.listener(|s, _, window, cx| s.open_send(window, cx))),
             )
             .child(
-                icon_button("settings", "gear", tr(if short { "settings.open.missing" } else { "settings.open" }))
+                icon_button("settings", "cog", tr(if short { "settings.open.missing" } else { "settings.open" }))
                     .relative()
                     .when(short, |d| d.child(div().absolute().top(px(2.)).right(px(1.)).size(px(6.)).rounded_full().bg(rgb(ORANGE))))
                     .click(cx.listener(|s, _, window, cx| s.open_settings(window, cx))),
@@ -262,22 +341,24 @@ impl Studio {
                         .child(div().flex_none().text_size(px(12.5)).child(name.clone()))
                         .child(div().flex_1().min_w_0().child(note(title.unwrap_or_default()).one_line()))
                         .child(note(count("sync.files", n)))
-                        .click(cx.listener(move |s, _, _, cx| {
+                        .click(cx.listener(move |s, _, window, cx| {
                             if let Some(send) = &mut s.send
                                 && !send.chosen.remove(&name)
                             {
                                 send.chosen.insert(name.clone());
                             }
-                            cx.notify();
+                            s.selection_changed(window, cx);
                         })),
                 )
                 // exactly what becomes public
                 .when(on, |d| {
-                    d.child(div().pl(px(23.)).pb(px(5.)).font_family(CODE).text_size(px(10.5)).line_height(px(15.)).text_color(rgb(DIM)).children(files))
+                    d.child(div().pl(px(23.)).pb(px(5.)).font_family(code()).text_size(px(10.5)).line_height(px(15.)).text_color(rgb(DIM)).children(files))
                 })
         });
         let rows: Vec<_> = rows.collect();
+        let every = picked == status.changes.len();
         let to = git::short_name(&self.remote);
+        let title = if to.is_empty() { tr("sync.git").to_string() } else { fill("sync.title", &[("repo", &to)]) };
         let card = div()
             .id("send-card")
             .w(px(500.))
@@ -296,11 +377,17 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(icon("upload", 15., YELLOW))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(fill("sync.title", &[("repo", &to)]))),
+                    .child(icon("branch", 15., YELLOW))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title)),
             )
             .when(!rows.is_empty(), |d| {
-                d.child(note(tr("sync.choose"))).child(
+                d.child(
+                    div().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(note(tr("sync.choose")))).child(
+                        button("tick-all", tr(if every { "sync.none" } else { "sync.all" }), Some("check"), Look::Quiet)
+                            .click(cx.listener(|s, _, window, cx| s.tick_all(window, cx))),
+                    ),
+                )
+                .child(
                     div().id("send-files").flex_1().min_h_0().max_h(px(300.)).overflow_y_scroll().px(px(7.)).flex().flex_col().children(rows),
                 )
             })
@@ -311,7 +398,20 @@ impl Studio {
                         .flex()
                         .flex_col()
                         .gap(px(5.))
-                        .child(Input::new(&send.message).prefix(icon("commit", 13., DIM)).h(px(28.)).text_size(px(12.5)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().flex_1().min_w_0().child(
+                                    Input::new(&send.message).prefix(icon("commit", 13., DIM)).h(px(28.)).text_size(px(12.5)),
+                                ))
+                                .child(
+                                    button("summary", tr("sync.summary"), Some("spark"), Look::Plain)
+                                        .tip(tr("sync.summary.tip"))
+                                        .click(cx.listener(|s, _, window, cx| s.write_summary(window, cx))),
+                                ),
+                        )
                         .when(send.message.read(cx).value().trim().is_empty(), |d| {
                             d.child(note(fill("sync.usual", &[("message", &self.usual_message(&send.chosen))])))
                         }),
@@ -328,8 +428,19 @@ impl Studio {
                             .click(cx.listener(|s, _, window, cx| s.close_overlay(window, cx))),
                     )
                     .child(
-                        button("do-send", tr("sync.push"), Some("upload"), Look::Main)
-                            .click_if(picked > 0 || status.ahead > 0, cx.listener(|s, _, window, cx| s.push(window, cx))),
+                        button("do-sync", tr("sync.sync"), Some("redo"), Look::Plain)
+                            .tip(tr("sync.sync.tip"))
+                            .click_if(status.upstream.is_some(), cx.listener(|s, _, window, cx| s.publish(true, window, cx))),
+                    )
+                    .child(
+                        button("do-commit", tr("sync.commit"), Some("commit"), if picked > 0 { Look::Main } else { Look::Plain })
+                            .tip(tr("sync.commit.tip"))
+                            .click_if(picked > 0, cx.listener(|s, _, window, cx| s.commit(window, cx))),
+                    )
+                    .child(
+                        button("do-send", tr("sync.push"), Some("upload"), if picked == 0 { Look::Main } else { Look::Plain })
+                            .tip(tr("sync.push.tip"))
+                            .click_if(status.ahead > 0, cx.listener(|s, _, window, cx| s.publish(false, window, cx))),
                     ),
             );
         assets_page::overlay("send", cx).child(rise(card, "send-card-in", 10.))

@@ -1,13 +1,12 @@
-//! What a production needs on this Mac: programs, Python packages, and files the content repository does not hold.
+//! What a production needs on this computer: programs, Python packages, and files the content repository does not hold.
 use crate::agent::Agent;
 use crate::episode::has_ext;
-use crate::media::tool_path;
 use crate::pipeline;
+use crate::system::{self, tidy};
 use crate::text::{count, fill, tr};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
-use std::{env, fs, net};
+use std::{fs, net};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
@@ -31,9 +30,28 @@ pub fn ready(all: &[Check]) -> (usize, usize) {
 
 /// What engine/ imports. The names of the packages are in FIX_PYTHON.
 const MODULES: [&str; 6] = ["numpy", "scipy", "PIL", "cv2", "shapely", "skia"];
-const FIX_PYTHON: &str = "python3 -m venv .venv-video && .venv-video/bin/pip install numpy scipy pillow opencv-python-headless shapely skia-python";
+const FIX_PYTHON: &str = match system::WINDOWS {
+    true => "py -3 -m venv .venv-video; .venv-video/Scripts/pip install numpy scipy pillow opencv-python-headless shapely skia-python",
+    false => "python3 -m venv .venv-video && .venv-video/bin/pip install numpy scipy pillow opencv-python-headless shapely skia-python",
+};
+const FIX_WHISPER: &str = match system::WINDOWS {
+    true => ".venv-video/Scripts/pip install openai-whisper",
+    false => ".venv-video/bin/pip install openai-whisper",
+};
 /// The port VoiceStudio listens on while it is open.
 const VOICESTUDIO: u16 = 3900;
+
+/// The command that installs something, on each system.
+const fn install(mac: &'static str, windows: &'static str, linux: &'static str) -> Option<&'static str> {
+    Some(if system::MAC { mac } else if system::WINDOWS { windows } else { linux })
+}
+const FIX_GIT: Option<&str> = install("xcode-select --install", "winget install Git.Git", "sudo apt install git");
+const FIX_FFMPEG: Option<&str> = install("brew install ffmpeg", "winget install Gyan.FFmpeg", "sudo apt install ffmpeg");
+const FIX_TESSERACT: Option<&str> = install(
+    "brew install tesseract tesseract-lang",
+    "winget install UB-Mannheim.TesseractOCR",
+    "sudo apt install tesseract-ocr tesseract-ocr-ind",
+);
 
 pub fn check(root: &Path, agent: &Agent) -> Vec<Check> {
     let new = |name, about, required, found: Result<String, String>, fix| {
@@ -42,20 +60,20 @@ pub fn check(root: &Path, agent: &Agent) -> Vec<Check> {
         Check { name, about, required, ok, detail, fix: fix_if(!ok, fix) }
     };
     vec![
-        new(agent.name, tr("setup.agent.tip"), true, agent.find().map(|p| home(&p)).ok_or_else(none), None),
-        new("git", tr("setup.git.tip"), true, version("git", "--version"), Some("xcode-select --install")),
+        new(agent.name, tr("setup.agent.tip"), true, agent.find().map(|p| tidy(&p)).ok_or_else(none), None),
+        new("git", tr("setup.git.tip"), true, version("git", "--version"), FIX_GIT),
         new(
             "ffmpeg",
             tr("setup.ffmpeg.tip"),
             true,
             version("ffmpeg", "-version").and_then(|v| version("ffprobe", "-version").map(|_| v)),
-            Some("brew install ffmpeg"),
+            FIX_FFMPEG,
         ),
         new(tr("setup.python"), tr("setup.python.tip"), true, python(root), Some(FIX_PYTHON)),
-        new("Whisper", tr("setup.whisper.tip"), true, whisper(root), Some(".venv-video/bin/pip install openai-whisper")),
+        new("Whisper", tr("setup.whisper.tip"), true, whisper(root), Some(FIX_WHISPER)),
         new(tr("setup.music"), tr("setup.music.tip"), true, music(root), None),
         new("VoiceStudio", tr("setup.voicestudio.tip"), false, voicestudio(), None),
-        new("Tesseract", tr("setup.tesseract.tip"), false, tesseract(), Some("brew install tesseract tesseract-lang")),
+        new("Tesseract", tr("setup.tesseract.tip"), false, tesseract(), FIX_TESSERACT),
         new(tr("setup.map"), tr("setup.map.tip"), false, map(root), None),
     ]
 }
@@ -68,14 +86,8 @@ fn none() -> String {
     tr("setup.missing").into()
 }
 
-/// A path as people write it.
-fn home(p: &Path) -> String {
-    p.to_string_lossy().replacen(&env::var("HOME").unwrap_or_default(), "~", 1)
-}
-
 fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String> {
-    let mut c = Command::new("/usr/bin/env");
-    let out = c.arg(program).args(args).env("PATH", tool_path()).stdin(Stdio::null()).output().ok()?;
+    let out = system::program(program).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -117,10 +129,11 @@ fn music(root: &Path) -> Result<String, String> {
 
 fn voicestudio() -> Result<String, String> {
     let app = |dir: PathBuf| dir.join("VoiceStudio.app").is_dir();
-    if !app("/Applications".into()) && !app(PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("Applications")) {
+    let open = net::TcpStream::connect_timeout(&([127, 0, 0, 1], VOICESTUDIO).into(), Duration::from_millis(200)).is_ok();
+    // where it is installed is only known on macOS
+    if !open && !app("/Applications".into()) && !app(system::home().join("Applications")) {
         return Err(none());
     }
-    let open = net::TcpStream::connect_timeout(&([127, 0, 0, 1], VOICESTUDIO).into(), Duration::from_millis(200)).is_ok();
     Ok(tr(if open { "setup.voicestudio.open" } else { "setup.voicestudio.closed" }).into())
 }
 

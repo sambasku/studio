@@ -3,6 +3,7 @@ use super::motion::pop;
 use super::theme::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::text::TextViewStyle;
 use gpui_component::tooltip::Tooltip;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,6 +70,11 @@ pub fn pill(id: &'static str, glyph: &'static str, label: &'static str, on: bool
 }
 
 pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
+    lit_button(id, glyph, tip, DIM)
+}
+
+/// An icon button in a color of its own, for the controls of a player.
+pub fn lit_button(id: impl Into<ElementId>, glyph: &'static str, tip: impl Into<SharedString>, color: u32) -> Stateful<Div> {
     let id = id.into();
     div()
         .id(id.clone())
@@ -80,7 +86,7 @@ pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, tip: impl Into
         .justify_center()
         .rounded(px(6.))
         .hover(|s| s.bg(rgb(LINE)))
-        .child(pop(glyph, 13., DIM))
+        .child(pop(glyph, 13., color))
         .tip(tip)
 }
 
@@ -159,7 +165,7 @@ pub fn code_block(id: impl Into<ElementId>) -> Stateful<Div> {
         .py(px(7.))
         .rounded(px(6.))
         .bg(rgb(SIDE))
-        .font_family(CODE)
+        .font_family(code())
         .text_size(px(11.))
         .line_height(px(16.))
         .text_color(rgb(DIM))
@@ -194,3 +200,14 @@ pub trait OneLine: Styled + Sized {
     }
 }
 impl OneLine for Div {}
+
+/// How Markdown looks. Its headings do not wrap, so they stay small enough for one line.
+pub fn reading(gap: f32) -> TextViewStyle {
+    TextViewStyle { is_dark: true, paragraph_gap: rems(gap), ..Default::default() }.heading_font_size(|level, _| {
+        px(match level {
+            1 => 16.,
+            2 => 14.5,
+            _ => 13.,
+        })
+    })
+}

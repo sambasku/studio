@@ -2,10 +2,12 @@
 use super::theme::*;
 use super::widgets::*;
 use super::*;
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::text::TextView;
 use studio::agent::{Ask, Item, Mark, Mode, Session, Sort, Tool, Work};
-use studio::log::Log;
+use studio::chime::Shape;
+use studio::library;
 use studio::media::clock;
+use studio::sessions::Log;
 use studio::text::{fill, tr};
 
 /// One episode's session. The program stays open between turns, because commands it left running report to it.
@@ -21,12 +23,15 @@ pub struct Live {
     since: Instant,
     /// which program it is, whatever the episode is called by now
     turn: usize,
+    /// the episode when it was asked, and when it was done with that
+    before: Shape,
+    pub ended: Option<Instant>,
 }
 
 impl Live {
     fn new(session: Session, log: Log) -> Self {
         let list = ListState::new(session.items.len(), ListAlignment::Bottom, px(400.));
-        Self { session, run: None, log, list, open: HashSet::new(), picked: vec![], since: Instant::now(), turn: 0 }
+        Self { session, run: None, log, list, open: HashSet::new(), picked: vec![], since: Instant::now(), turn: 0, before: Shape::default(), ended: None }
     }
 
     /// What the episode was made from: the first thing that was said.
@@ -109,7 +114,9 @@ impl Studio {
             return;
         }
         let (Some(id), Some(root)) = (self.selected.clone(), self.root.clone()) else { return };
-        self.tab = Tab::Agent;
+        if id != library::ID {
+            self.tab = Tab::Agent;
+        }
         let agent = self.settings.agent;
         if !self.agents.contains_key(&id) {
             self.new_live(&id);
@@ -122,8 +129,9 @@ impl Studio {
             let cmd = agent.command(program, &root, &id, self.settings.mode, live.session.id.as_deref());
             let (run, mut events) = match job::talk(&cmd) {
                 Ok(r) => r,
-                Err(e) => return self.tell(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), true, window, cx),
+                Err(e) => return self.fail(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), "", cx),
             };
+            log::info!("{} opened for {id}", agent.name);
             live.run = Some(run);
             self.turns += 1;
             live.turn = self.turns;
@@ -133,6 +141,7 @@ impl Studio {
                 while let Some(event) = events.next().await {
                     let more = this.update_in(cx, |s, window, cx| {
                         let Some((ep, live)) = s.agents.iter_mut().find(|(_, l)| l.turn == turn) else { return false };
+                        let ep = ep.clone();
                         let worked = live.session.busy;
                         let changed = match event {
                             job::Event::Line(line) => {
@@ -148,8 +157,20 @@ impl Studio {
                         live.count();
                         let (busy, on) = (live.session.busy, live.run.is_some());
                         let done = worked && matches!(live.session.items.last(), Some(Item::Ended { ok: true, .. }));
-                        if done && (s.tab != Tab::Agent || s.selected.as_ref() != Some(ep)) {
-                            let text = fill("agent.ready", &[("episode", ep)]);
+                        if worked && !busy {
+                            let long = live.since.elapsed() > LONG;
+                            live.ended = done.then(Instant::now);
+                            log::info!("{ep}: the agent is done, {}", if done { "good" } else { "not good" });
+                            if let Some(Item::Ended { ok: false, stopped: false, why, .. }) = live.session.items.last() {
+                                report::problem(&format!("{ep}: the agent ended with an error"), why);
+                                if long {
+                                    s.chime(Chime::Failed);
+                                }
+                            }
+                        }
+                        let shared = ep == library::ID;
+                        if done && (s.selected.as_ref() != Some(&ep) || (s.tab != Tab::Agent && !shared)) {
+                            let text = fill("agent.ready", &[("episode", if shared { tr("library.title") } else { &ep })]);
                             s.tell(text, false, window, cx);
                         }
                         if busy {
@@ -167,7 +188,11 @@ impl Studio {
             })
             .detach();
         }
+        let before = self.current().map(Shape::of).unwrap_or_default();
         let live = self.agents.get_mut(&id).expect("added above");
+        if !live.session.busy {
+            (live.before, live.ended) = (before, None);
+        }
         live.since = Instant::now();
         let line = live.session.say(shown, text.trim());
         // later the feed is read back from the log, so that says the same
@@ -178,12 +203,31 @@ impl Studio {
         cx.notify();
     }
 
+    /// A sound for what the agents finished, once the disk was read again after `looked`.
+    pub(super) fn hear_agents(&mut self, looked: Instant) {
+        let ready = self.agents.iter_mut().filter(|(_, l)| l.ended.is_some_and(|t| t < looked));
+        let mut sounds = vec![];
+        for (id, live) in ready {
+            live.ended = None;
+            if id == library::ID {
+                sounds.push(Chime::Revision);
+            }
+            if let Some(ep) = self.episodes.iter().find(|e| e.id == *id) {
+                sounds.extend(live.before.until(&Shape::of(ep)));
+            }
+        }
+        sounds.into_iter().for_each(|s| self.chime(s));
+    }
+
     fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
         if text.trim().is_empty() {
             return;
         }
         self.composer.update(cx, |i, cx| i.set_value("", window, cx));
+        if self.in_library() {
+            return self.send_from_library(text.trim(), window, cx);
+        }
         self.ask_agent(&text.clone(), text, window, cx);
     }
 
@@ -215,19 +259,19 @@ impl Studio {
     }
 
     /// Never ask again: everything that waits goes through, and from now on it works on its own.
-    fn allow_always(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_mode(Mode::Auto, window, cx);
+    fn allow_always(&mut self, cx: &mut Context<Self>) {
+        self.set_mode(Mode::Auto, cx);
         for live in self.agents.values_mut() {
             live.session.allow_all().into_iter().for_each(|l| live.send(l));
         }
     }
 
-    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.settings.mode = mode;
         for live in self.agents.values_mut().filter(|l| l.run.is_some()) {
             live.send(Session::set_mode(mode));
         }
-        self.save_settings(window, cx);
+        self.save_settings(cx);
         cx.notify();
     }
 
@@ -241,10 +285,17 @@ impl Studio {
 
     // ---------------------------------------------------------------- page
 
-    pub(super) fn agent_page(&mut self, ep: &Episode, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let live = self.agents.get(&ep.id).filter(|l| !l.session.items.is_empty());
-        let feed = match live {
-            None => self.agent_start(ep, cx).into_any_element(),
+    pub(super) fn agent_page(&mut self, ep: &Episode, cx: &mut Context<Self>) -> AnyElement {
+        let start = self.agent_start(ep, cx).into_any_element();
+        self.agent_view(&ep.id, ep.is_draft(), false, start, cx)
+    }
+
+    /// The session `id`: what the agent does, its questions, and where to write. `start` is shown as long as nothing was
+    /// asked, or with `over` in place of the feed.
+    pub(super) fn agent_view(&mut self, id: &str, draft: bool, over: bool, start: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let live = self.agents.get(id).filter(|l| !l.session.items.is_empty());
+        let feed = match live.filter(|_| !over) {
+            None => start,
             Some(live) => list(
                 live.list.clone(),
                 cx.processor(|s, i: usize, window, cx| s.agent_item(i, window, cx)),
@@ -258,9 +309,10 @@ impl Studio {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.agent_head(live, ep.is_draft(), cx))
-            .child(rise(div().flex_1().min_h_0().child(feed), SharedString::from(format!("agent-{}", ep.id)), 6.))
+            .child(self.agent_head(live, draft, cx))
+            .child(rise(div().flex_1().min_h_0().child(feed), SharedString::from(format!("agent-{id}")), 6.))
             .children(live.and_then(|l| l.session.asks.first().map(|a| self.ask_panel(a, l, cx))))
+            .children(self.given_bar(cx).filter(|_| id == library::ID))
             .child(self.composer_bar(live, cx))
             .into_any_element()
     }
@@ -277,7 +329,7 @@ impl Studio {
         let modes = Mode::ALL.map(|m| {
             pill(m.id(), "", m.label(), m == self.settings.mode)
                 .tip(m.about())
-                .click(cx.listener(move |s, _, window, cx| s.set_mode(m, window, cx)))
+                .click(cx.listener(move |s, _, _, cx| s.set_mode(m, cx)))
         });
         div()
             .px(px(20.))
@@ -384,11 +436,10 @@ impl Studio {
             }
             Item::Said(text) if text.trim().is_empty() => div().into_any_element(),
             Item::Said(text) => {
-                let style = TextViewStyle { is_dark: true, paragraph_gap: rems(0.5), ..Default::default() };
                 let id = SharedString::from(format!("said-{}-{i}", live.turn));
                 row()
                     .child(lead("spark", YELLOW))
-                    .child(body(12.5, TEXT).child(TextView::markdown(id, text.clone(), window, cx).style(style).selectable(true)))
+                    .child(body(12.5, TEXT).child(TextView::markdown(id, text.clone(), window, cx).style(reading(0.5)).selectable(true)))
                     .into_any_element()
             }
             Item::Used(tool) => self.tool_row(i, tool, live.open.contains(&i), cx).into_any_element(),
@@ -497,7 +548,7 @@ impl Studio {
                         .child(
                             button("allow-always", tr("ask.always"), None, Look::Plain)
                                 .tip(fill("ask.always.tip", &[("agent", self.settings.agent.name)]))
-                                .click(cx.listener(|s, _, window, cx| s.allow_always(window, cx))),
+                                .click(cx.listener(|s, _, _, cx| s.allow_always(cx))),
                         )
                         .child(
                             button("deny", tr("ask.deny"), Some("close"), Look::Quiet)

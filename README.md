@@ -1,6 +1,6 @@
 # SambasKu Studio
 
-Aplikasi macOS untuk mengurus episode SambasKu dari satu clue sampai video jadi: episode baru, naskah, suara dan layar, produksi, lalu push. Agent-nya Claude, dan semua yang ia kerjakan terlihat di dalam aplikasi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs).
+Aplikasi untuk mengurus episode SambasKu dari satu clue sampai video jadi: episode baru, naskah, suara dan layar, produksi, lalu push. Platform utamanya macOS, dan berjalan juga di Windows dan Linux. Agent-nya Claude, dan semua yang ia kerjakan terlihat di dalam aplikasi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs).
 
 Kontennya ada di repo terpisah, [sambasku/content](https://github.com/sambasku/content). Studio tidak punya basis data: yang dibaca dan ditulis adalah file di folder konten itu, jadi perubahan dari agent atau Finder langsung terlihat.
 
@@ -8,22 +8,45 @@ Kontennya ada di repo terpisah, [sambasku/content](https://github.com/sambasku/c
 
 ## Pasang
 
-```bash
-./build-app.sh
-```
+Unduh dari halaman [Releases](https://github.com/sambasku/studio/releases):
 
-Hasilnya `SambasKu Studio.app` di folder ini. Boleh dipindah ke mana saja, misalnya Applications. Butuh Rust 1.99.
+| Sistem | File | Cara pasang |
+|---|---|---|
+| macOS 12 ke atas | `macos.zip` (Apple Silicon dan Intel) | buka zip, pindahkan ke Applications |
+| Windows 10 dan 11 | `windows-x86_64.zip` | buka zip, simpan `SambasKu Studio.exe` di mana saja |
+| Linux (Ubuntu 22.04 ke atas) | `linux-x86_64.tar.gz` | buka arsip, jalankan `./install.sh`. Butuh kartu grafis dengan Vulkan |
+
+Aplikasinya belum ditandatangani lewat Apple atau Microsoft, jadi sistem bertanya sekali saat pertama dibuka:
+
+- **macOS:** buka aplikasinya, tutup peringatannya, lalu System Settings > Privacy & Security > Open Anyway.
+- **Windows:** More info > Run anyway.
+
+Untuk memproduksi video, komputernya juga butuh Git, ffmpeg, Python, dan Claude Code. Halaman Settings menunjukkan mana yang belum ada. Di Windows dan Linux, ffmpeg juga dipakai untuk memutar suara dan video.
 
 Saat dibuka pertama kali, pilih folder konten yang sudah ada, atau clone dari GitHub lewat tombol yang sama.
+
+### Versi dev
+
+Build dari kode adalah aplikasi yang berbeda dari unduhan, jadi keduanya bisa terpasang dan terbuka bersamaan:
+
+| | Unduhan | Build sendiri |
+|---|---|---|
+| Nama | SambasKu Studio | SambasKu Studio Dev |
+| Ikon | biasa | berlabel DEV |
+| Setting, sesi agent, log, cache | folder sendiri | folder sendiri, saat pertama dibuka disalin dari unduhan |
+
+Folder kontennya tetap satu kalau alamatnya sama. Untuk mencoba hal yang berisiko, arahkan versi dev ke salinan folder konten.
 
 ## Settings (⌘,)
 
 ![Settings](docs/settings.jpg)
 
-- **Content folder:** folder repo konten di Mac ini. Bisa diganti kapan saja.
+- **Content folder:** folder repo konten di komputer ini. Bisa diganti kapan saja.
 - **Repository:** alamat repo tujuan pull dan push.
 - **Agent:** Claude. Agent lain ditambah di `src/agent.rs`.
 - **Permission:** `Ask` bertanya sebelum mengubah file atau menjalankan perintah, `Edits` hanya bertanya untuk perintah, `Auto` bekerja sendiri dan langkah berisiko tetap dicek dulu.
+- **Sounds:** suara pendek saat video selesai dirender, narasi selesai, revisi naskah selesai, atau ada yang gagal. Bisa dimatikan.
+- **Problem report:** lihat bagian [Kalau ada masalah](#kalau-ada-masalah).
 - **Production requirements:** apa yang dibutuhkan untuk membuat video, dengan status "x of y met". Yang berlabel **Optional** (VoiceStudio, Tesseract, data peta) tidak dihitung. Kalau ada yang kurang, tombol salin di barisnya berisi perintah untuk memasangnya.
 
 ## Episode baru
@@ -85,11 +108,41 @@ Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan peri
 
 ![Izin](docs/permission.jpg)
 
-Sesi tersimpan di Mac ini (`~/Library/Application Support/SambasKu Studio/sessions`), tidak ikut ke repo. Setelah aplikasi ditutup, pesan berikutnya melanjutkan sesi yang sama.
+Sesi tersimpan di komputer ini, tidak ikut ke repo (di macOS: `~/Library/Application Support/SambasKu Studio/sessions`). Setelah aplikasi ditutup, pesan berikutnya melanjutkan sesi yang sama.
 
-## Pull dan push
+## Library (⌘0)
 
-Baris di bawah daftar episode menunjukkan repo dan jumlah perubahan yang belum dikirim. Pull (⇧⌘L) hanya berjalan kalau tidak menimpa perubahanmu. Push (⇧⌘P) menampilkan apa saja yang berubah, dan hanya yang kamu centang yang dikirim. Tidak pernah force push.
+![Library](docs/library.jpg)
+
+Tempat untuk hal yang berlaku bagi semua episode berikutnya: panduan (`SKILL.md` dan `skill/`), karakter, dan musik. Tulis masukanmu, misalnya "hook jangan mulai dengan pertanyaan", lalu Claude mengubah panduan atau menambah aset di repo konten. Gambar karakter dan MP3 bisa diseret ke halaman ini.
+
+- Di kanan ada isinya sekarang: panduan bisa dibaca, musik bisa diputar.
+- File yang kamu berikan disalin dulu ke `work/inbox` di folder konten, yang tidak ikut ke repo. Claude yang memindahkannya ke tempatnya.
+- Perubahannya belum terkirim sampai kamu Push, jadi bisa dicek dulu.
+
+## Kalau ada masalah
+
+Setiap pesan gagal punya tombol **Send report**, dan tombol yang sama ada di Settings. Tombol itu membuka email ke mail@sambasku.com yang sudah terisi: apa yang gagal, trace-nya, versi aplikasi dan sistem, halaman yang sedang dibuka, dan baris log terakhir. Kamu yang menekan kirim, jadi isinya bisa dibaca dulu. Token, nama folder pribadi, dan alamat email disamarkan.
+
+Kalau aplikasinya berhenti mendadak, trace-nya disimpan dan ditawarkan saat dibuka lagi.
+
+| Sistem | Folder log |
+|---|---|
+| macOS | `~/Library/Logs/SambasKu Studio` |
+| Windows | `%LOCALAPPDATA%\SambasKu Studio\logs` |
+| Linux | `~/.local/state/sambasku-studio/logs` |
+
+## Sinkronisasi Git
+
+Di bawah daftar episode, pilih Pull (⇧⌘L) untuk mengambil perubahan atau buka dialog Git (⇧⌘P).
+
+- **Sync** mengambil perubahan lalu mengirim commit lokal. File yang belum kamu commit tetap di komputer.
+- **Commit** menyimpan perubahan yang dicentang secara lokal. Pilih Generate untuk membuat pesan atau tulis sendiri, lalu tekan Enter.
+- **Push** mengirim commit lokal tanpa menarik perubahan. Kalau cabang tujuan sudah lebih maju, gunakan Sync.
+
+Studio tidak pernah melakukan force push.
+
+![Dialog Git](docs/push.jpg)
 
 ## Warna tahap
 
@@ -106,6 +159,8 @@ Bar paling bawah menghitung tiap tahap. Klik untuk menyaring.
 
 ## Pintasan
 
+Di Windows dan Linux, ⌘ adalah Ctrl.
+
 | Tombol | Fungsi |
 |---|---|
 | ⌘N | Episode baru |
@@ -113,8 +168,9 @@ Bar paling bawah menghitung tiap tahap. Klik untuk menyaring.
 | ⌘V | Tempel gambar atau file |
 | ⌘S | Simpan teks |
 | ⌘1 sampai ⌘5 | Pindah tab |
+| ⌘0 | Library |
 | ⌘, | Settings |
-| ⇧⌘L, ⇧⌘P | Pull, push |
+| ⇧⌘L, ⇧⌘P | Pull, buka dialog Git |
 | ↑ ↓ | Pindah episode |
 | ← → | File sebelumnya dan berikutnya |
 | Spasi | Play atau pause |
@@ -131,17 +187,35 @@ cargo test
 SAMBASKU_ROOT=/salinan/konten SAMBASKU_SETTINGS=/salinan/settings.json cargo run -- 25 production
 ```
 
-Pakai salinan folder konten untuk uji coba. Argumennya nomor episode dan nama tab.
+Pakai salinan folder konten untuk uji coba. Argumennya nomor episode dan nama tab, atau `library` dan `settings`.
+
+```bash
+./build-app.sh
+```
+
+Membuat `SambasKu Studio Dev.app` di folder ini. Butuh Rust 1.99. Di Windows (dengan Visual Studio Build Tools dan Windows SDK) dan Linux cukup `cargo build --release`; paket yang dibutuhkan di Ubuntu ada di `packaging/needs.sh`.
+
+### Rilis
+
+GitHub Actions menjalankan tes dan membuat aplikasi untuk ketiga sistem di setiap push ke `main`; hasilnya ada di bagian Artifacts. Untuk membuat rilis, naikkan `version` di `Cargo.toml`, push, lalu beri tag dengan versi yang sama:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
 
 | Kode | Isi |
 |---|---|
 | `src/episode.rs`, `needs.rs`, `assets.rs` | episode, daftar kebutuhan, memasukkan file |
-| `src/agent.rs`, `log.rs` | bicara dengan Claude, sesi yang disimpan |
+| `src/agent.rs`, `sessions.rs` | bicara dengan Claude, sesi yang disimpan |
+| `src/library.rs` | panduan, karakter, dan musik untuk semua episode |
 | `src/history.rs`, `git.rs` | riwayat perbaikan, pull dan push |
 | `src/pipeline.rs`, `job.rs`, `tools.rs` | langkah produksi, prosesnya, dan alat yang dibutuhkan |
-| `src/media.rs`, `pasteboard.rs` | pratinjau, pemutar suara, clipboard |
+| `src/media.rs`, `stream.rs`, `pasteboard.rs` | pratinjau, pemutar macOS, pemutar lewat ffmpeg, clipboard |
+| `src/system.rs` | beda macOS, Windows, dan Linux; unduhan dan dev |
+| `src/report.rs`, `chime.rs` | log, trace, laporan masalah; suara pendek |
 | `src/settings.rs`, `text.rs` | setting dan teks tampilan |
 | `src/ui/` | jendela, tema, komponen, animasi |
+| `packaging/`, `.github/` | paket untuk tiga sistem, tes dan build otomatis |
 | `locales/en.json` | semua teks tampilan; bahasa lain tinggal menambah file dengan kunci yang sama |
 
 Aturan kode dan tampilan ada di [AGENTS.md](AGENTS.md).

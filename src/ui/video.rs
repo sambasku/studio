@@ -1,104 +1,138 @@
-//! A video played inside the window. GPUI cannot play video, but its window is drawn by an ordinary Core Animation
-//! layer: macOS puts the video in a layer above it, on the place the page keeps free. The controls are the page's own.
-use gpui::{Bounds, Pixels, Window};
-use objc2::MainThreadMarker;
-use objc2::rc::Retained;
-use objc2_app_kit::NSView;
-use objc2_av_foundation::{AVPlayer, AVPlayerLayer};
-use objc2_core_media::CMTime;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
-use objc2_quartz_core::CATransaction;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::Cell;
+//! A video played inside the window, with the page's own controls. GPUI cannot play video: on macOS the system does it,
+//! elsewhere, and for files macOS does not know, ffmpeg gives the pictures one by one.
+use super::widgets::*;
+#[cfg(target_os = "macos")]
+use super::video_mac::Layer;
+use gpui::*;
+use smallvec::smallvec;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+use studio::stream::Stream;
+use studio::text::tr;
+
+/// Time between two looks at a video that is drawn picture by picture.
+pub const PICTURE: Duration = Duration::from_millis(16);
+
+/// Pictures that were shown. The graphics card still holds them until the window lets them go.
+pub type Used = Rc<RefCell<Vec<Arc<RenderImage>>>>;
 
 /// Dropping it stops the video and takes the picture away.
-pub struct Video {
-    player: Retained<AVPlayer>,
-    layer: Retained<AVPlayerLayer>,
-    placed: Cell<Option<NSRect>>,
+pub enum Video {
+    #[cfg(target_os = "macos")]
+    Layer(Layer),
+    Pictures { stream: Stream, shown: RefCell<Option<Arc<RenderImage>>>, used: Used },
 }
 
 impl Video {
     /// Open a file and play it.
-    pub fn open(path: &Path) -> Option<Self> {
-        let main = MainThreadMarker::new()?;
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
-        // SAFETY: plain AVFoundation calls on the main thread
-        let (player, layer) = unsafe {
-            let player = AVPlayer::playerWithURL(&url, main);
-            let layer = AVPlayerLayer::playerLayerWithPlayer(Some(&player));
-            player.play();
-            (player, layer)
-        };
-        Some(Self { player, layer, placed: Cell::new(None) })
+    pub fn open(path: &Path, used: &Used) -> Self {
+        #[cfg(target_os = "macos")]
+        if !studio::stream::forced()
+            && !studio::episode::has_ext(path, &["webm", "mkv"])
+            && let Some(layer) = Layer::open(path)
+        {
+            return Self::Layer(layer);
+        }
+        let stream = Stream::open(path, true);
+        stream.play();
+        Self::Pictures { stream, shown: RefCell::default(), used: used.clone() }
     }
 
     pub fn playing(&self) -> bool {
-        // SAFETY: as in `open`
-        unsafe { self.player.rate() != 0. }
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Layer(v) => v.playing(),
+            Self::Pictures { stream, .. } => stream.playing(),
+        }
+    }
+
+    /// The window has to be drawn again for every picture.
+    pub fn needs_drawing(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Layer(_) => false,
+            Self::Pictures { stream, .. } => stream.playing() || stream.waiting(),
+        }
     }
 
     /// Where it is and how long it is, in seconds. The length is 0 until the file has been read.
     pub fn time(&self) -> (f64, f64) {
-        // SAFETY: as in `open`
-        let (now, length) = unsafe {
-            (self.player.currentTime().seconds(), self.player.currentItem().map_or(0., |i| i.duration().seconds()))
-        };
-        let length = if length.is_finite() { length } else { 0. };
-        (now.clamp(0., length), length)
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Layer(v) => v.time(),
+            Self::Pictures { stream, .. } => stream.time(),
+        }
     }
 
     pub fn toggle(&self) {
-        let (now, length) = self.time();
-        if !self.playing() && length > 0. && now > length - 0.1 {
-            self.seek(0.);
-        }
-        // SAFETY: as in `open`
-        unsafe {
-            if self.playing() { self.player.pause() } else { self.player.play() }
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Layer(v) => v.toggle(),
+            Self::Pictures { stream, .. } if stream.playing() => stream.pause(),
+            Self::Pictures { stream, .. } => stream.play(),
         }
     }
 
     /// Jump to a part of the video, 0 to 1.
     pub fn seek(&self, part: f64) {
-        let to = self.time().1 * part.clamp(0., 1.);
-        // SAFETY: as in `open`; the exact moment, not the nearest key frame
-        unsafe {
-            let (at, exact) = (CMTime::with_seconds(to, 600), CMTime::with_seconds(0., 600));
-            self.player.seekToTime_toleranceBefore_toleranceAfter(at, exact, exact);
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Layer(v) => v.seek(part),
+            Self::Pictures { stream, .. } => {
+                let on = stream.playing();
+                stream.seek(part);
+                if on {
+                    stream.play();
+                }
+            }
         }
     }
 
-    /// Put the picture where the page drew its place. Called on every frame, so it only acts on a change.
-    pub fn place(&self, bounds: Bounds<Pixels>, window: &Window) {
-        let Ok(RawWindowHandle::AppKit(handle)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else { return };
-        // SAFETY: GPUI hands out its live view, and drawing happens on the main thread
-        let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-        let Some(page) = view.layer() else { return };
-        let n = |p: Pixels| f64::from(f32::from(p));
-        // AppKit counts from the bottom
-        let y = if view.isFlipped() { n(bounds.origin.y) } else { view.bounds().size.height - n(bounds.bottom()) };
-        let size = NSSize::new(n(bounds.size.width), n(bounds.size.height));
-        let to = NSRect::new(NSPoint::new(n(bounds.origin.x), y), size);
-        if self.placed.get() == Some(to) {
-            return;
+    /// What fills the place of the video.
+    pub fn picture(self: &Rc<Self>) -> AnyElement {
+        match &**self {
+            #[cfg(target_os = "macos")]
+            Self::Layer(_) => {
+                let v = self.clone();
+                let put = move |b, window: &mut Window, _: &mut App| {
+                    if let Self::Layer(l) = &*v {
+                        l.place(b, window)
+                    }
+                };
+                canvas(put, |_, _, _, _| {}).size_full().into_any_element()
+            }
+            Self::Pictures { stream, .. } if stream.broken() => {
+                div().size_full().flex().items_center().justify_center().child(note(tr("video.cannot_play"))).into_any_element()
+            }
+            Self::Pictures { stream, shown, used } => {
+                if let Some(f) = stream.picture()
+                    && let Some(pixels) = image::RgbaImage::from_raw(f.width, f.height, f.pixels)
+                {
+                    let new = Arc::new(RenderImage::new(smallvec![image::Frame::new(pixels)]));
+                    used.borrow_mut().extend(shown.replace(Some(new)));
+                }
+                let now = shown.borrow().clone();
+                // not `img`: that one grows past its place when the place is wider than the picture
+                let draw = move |b, _: (), window: &mut Window, _: &mut App| {
+                    if let Some(p) = now {
+                        let b = ObjectFit::Contain.get_bounds(b, p.size(0));
+                        let _ = window.paint_image(b, Corners::default(), p, 0, false);
+                    }
+                };
+                canvas(|_, _, _| (), draw).size_full().into_any_element()
+            }
         }
-        // without this every change of place would slide
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        self.layer.setFrame(to);
-        if self.placed.replace(Some(to)).is_none() {
-            page.addSublayer(&self.layer);
-        }
-        CATransaction::commit();
     }
 }
 
 impl Drop for Video {
     fn drop(&mut self) {
-        // SAFETY: as in `open`
-        unsafe { self.player.pause() }
-        self.layer.removeFromSuperlayer();
+        #[allow(irrefutable_let_patterns)]
+        if let Self::Pictures { shown, used, .. } = self {
+            used.borrow_mut().extend(shown.take());
+        }
     }
 }

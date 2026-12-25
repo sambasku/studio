@@ -1,6 +1,7 @@
 //! The agent that writes and produces an episode, run inside the app: what it is told, and everything it reports
 //! back while it works. The protocol is the streaming JSON of `claude -p`, one object per line in both directions.
 use crate::episode::Episode;
+use crate::library;
 use crate::job::Cmd;
 use crate::text::{fill, tr};
 use serde_json::{Value, json};
@@ -64,9 +65,9 @@ impl Mode {
 }
 
 impl Agent {
-    /// The program on this Mac, or None when it is not installed.
+    /// The program on this computer, or None when it is not installed.
     pub fn find(&self) -> Option<PathBuf> {
-        crate::media::tool_path().split(':').map(|d| Path::new(d).join(self.program)).find(|p| p.is_file())
+        crate::system::find(self.program)
     }
 
     /// `ep` is the episode the session belongs to; `resume` continues an earlier session with everything it knows.
@@ -104,8 +105,35 @@ impl Agent {
 const RULES: &str = "Follow AGENTS.md. Read SKILL.md first, then only the skill/ files of the stage you are in.";
 const RETRO: &str = "Close with the retro step of SKILL.md, so notes.md says what was improved this time.";
 
+/// The same for the session about what all episodes share.
+const LIBRARY: &str = "You work inside SambasKu Studio. This session is about what all episodes share: the guides (SKILL.md, \
+                       skill/), the characters in asset_library/sprites, the music in asset_library/backsound, and \
+                       engine/ where one of these needs it. What the user writes here is feedback or something new for all later \
+                       episodes, and it is their permission to change the rules it is about. Follow AGENTS.md, and read \
+                       SKILL.md first. Put a rule into the skill/ file it belongs to, in place of what it replaces, with one \
+                       line in the checklist of SKILL.md when it is mandatory. For a character follow skill/karakter.md and \
+                       asset_library/README.md, for a song skill/audio.md and backsound/catalog.json: never guess the right to \
+                       use a song, ask for its source. Files the user gives are copies in work/inbox; put them where they \
+                       belong. Ask when a wish contradicts another rule. Do not change or render episodes in videos/. End with \
+                       a short list of what is different from now on, and in which files. Answer in Indonesian.";
+
+/// What the person wrote in the library, with what they gave and what they had open.
+pub fn library_prompt(text: &str, guide: Option<&str>, files: &[String]) -> String {
+    let mut all = text.to_string();
+    if let Some(g) = guide {
+        all += &format!("\n\n(The user has {g} open and may be talking about it.)");
+    }
+    if !files.is_empty() {
+        all += &format!("\n\n(Files from the user: {})", files.join(", "));
+    }
+    all
+}
+
 /// Said to every session, so a short "make it funnier" is about the right episode and stays inside it.
 fn scope(ep: &str) -> String {
+    if ep == library::ID {
+        return LIBRARY.into();
+    }
     let number = ep.split('_').next().unwrap_or(ep);
     format!(
         "You work inside SambasKu Studio. This session belongs to episode {number}, the folder videos/{number}_*, and every \

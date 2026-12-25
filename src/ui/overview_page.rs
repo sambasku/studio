@@ -110,7 +110,7 @@ impl Studio {
                         .child(
                             div()
                                 .text_color(rgb(DIM))
-                                .when(e.kind == Kind::Commit, |d| d.font_family(CODE).text_size(px(11.)))
+                                .when(e.kind == Kind::Commit, |d| d.font_family(code()).text_size(px(11.)))
                                 .child(p.text.clone()),
                         ),
                 )
@@ -144,7 +144,7 @@ impl Studio {
                             .child(note(under).when(!open, |d| d.one_line()).when(open && e.kind != Kind::Commit, |d| d.hidden())),
                     )
                     .when(!e.label.is_empty(), |d| {
-                        d.child(chip(e.label.clone()).when(e.kind == Kind::Commit, |d| d.font_family(CODE)))
+                        d.child(chip(e.label.clone()).when(e.kind == Kind::Commit, |d| d.font_family(code())))
                     })
                     .when(more, |d| {
                         d.child(arrow(open)).click(cx.listener(move |s, _, _, cx| {

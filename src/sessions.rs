@@ -1,4 +1,4 @@
-//! What the agent did for an episode, kept on this Mac so it is still there after the app was closed. Never in the
+//! What the agent did for an episode, kept on this computer so it is still there after the app was closed. Never in the
 //! content repository: it holds paths and whatever the agent read.
 use crate::agent::{Session, keep};
 use std::fs;

@@ -365,7 +365,7 @@ pub fn field(text: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-fn sentence(slug: &str) -> String {
+pub fn sentence(slug: &str) -> String {
     let text = slug.replace('_', " ");
     let mut c = text.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

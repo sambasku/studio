@@ -1,0 +1,80 @@
+# Tests and builds the app on the three systems. The builds are under "Artifacts" of a run. A tag such as v0.2.0, the
+# version in Cargo.toml, also puts them on the Releases page.
+name: Build
+on:
+  push:
+    branches: [main, multiplatform]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  RUST: "1.99"
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install $RUST --profile minimal -c clippy && rustup default $RUST
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.os }}" }
+      - run: packaging/needs.sh
+      - run: cargo test --locked --no-fail-fast
+        timeout-minutes: 25
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.os }}" }
+      - run: packaging/needs.sh
+      - run: packaging/package.sh
+      - uses: actions/upload-artifact@v5
+        with:
+          name: SambasKu-Studio-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+      # the window itself, opened on a small made-up content folder
+      - run: packaging/look.sh
+        if: runner.os != 'macOS'
+        timeout-minutes: 8
+      - uses: actions/upload-artifact@v5
+        if: always() && runner.os != 'macOS'
+        with:
+          name: look-${{ runner.os }}
+          path: look/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v5
+        with: { pattern: SambasKu-Studio-*, path: dist, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "SambasKu Studio ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

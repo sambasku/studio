@@ -15,7 +15,18 @@ static CHOSEN: LazyLock<Texts> = LazyLock::new(|| {
 });
 
 fn read(body: &str) -> Texts {
-    serde_json::from_str(body).expect("a locales/ file is one flat JSON object of texts")
+    let mut all: Texts = serde_json::from_str(body).expect("a locales/ file is one flat JSON object of texts");
+    // the files speak of macOS; elsewhere keys and places have other names
+    if !crate::system::MAC {
+        let place: &[(&str, &str)] =
+            if crate::system::WINDOWS { &[("Finder", "Explorer"), ("Trash", "Recycle Bin")] } else { &[("in Finder", "in its folder")] };
+        for text in all.values_mut() {
+            for (mac, here) in [("⌘⇧", "Ctrl+Shift+"), ("⌘", "Ctrl+")].iter().chain(place) {
+                *text = text.replace(mac, here);
+            }
+        }
+    }
+    all
 }
 
 /// The text called `name`; the name itself when it does not exist, which a test looks for.

@@ -1,6 +1,8 @@
-//! The macOS clipboard as assets. gpui reports files copied in Finder as plain text (their names), so the
-//! pasteboard is read here directly: files first, then image data.
+//! The clipboard as assets: files first, then image data. gpui reports copied files as plain text, so the clipboard is
+//! read here directly.
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSString, NSURL};
 use std::path::PathBuf;
 
@@ -10,10 +12,29 @@ pub enum Clip {
     Image(Vec<u8>, &'static str),
 }
 
+#[cfg(target_os = "macos")]
 pub fn read() -> Option<Clip> {
     read_from(&NSPasteboard::generalPasteboard())
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn read() -> Option<Clip> {
+    let mut board = arboard::Clipboard::new().inspect_err(|e| log::warn!("clipboard: {e}")).ok()?;
+    if let Ok(files) = board.get().file_list()
+        && !files.is_empty()
+    {
+        return Some(Clip::Files(files));
+    }
+    let picture = board.get_image().ok()?;
+    let mut png = std::io::Cursor::new(vec![]);
+    let (width, height) = (picture.width as u32, picture.height as u32);
+    image::write_buffer_with_format(&mut png, &picture.bytes, width, height, image::ColorType::Rgba8, image::ImageFormat::Png)
+        .inspect_err(|e| log::warn!("image from the clipboard: {e}"))
+        .ok()?;
+    Some(Clip::Image(png.into_inner(), "png"))
+}
+
+#[cfg(target_os = "macos")]
 fn read_from(board: &NSPasteboard) -> Option<Clip> {
     // SAFETY: AppKit's constant type names, valid for the whole life of the program
     let (file_url, png, tiff) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
@@ -35,7 +56,7 @@ fn read_from(board: &NSPasteboard) -> Option<Clip> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use objc2_foundation::NSData;
