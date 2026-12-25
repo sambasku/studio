@@ -1,5 +1,6 @@
 //! Everything SambasKu Studio does without drawing: reading episodes, taking in assets, running the engine.
 //! The window lives in `main.rs` and `ui/`.
+pub mod acp;
 pub mod agent;
 pub mod assets;
 pub mod chime;

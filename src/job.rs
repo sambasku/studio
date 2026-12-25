@@ -12,6 +12,7 @@ pub struct Cmd {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    pub env: Vec<(&'static str, &'static str)>,
 }
 
 pub enum Event {
@@ -67,6 +68,7 @@ fn spawn(cmd: &Cmd, input: Stdio) -> io::Result<(Running, UnboundedReceiver<Even
         // the engine reads and writes UTF-8 without saying so, which is not the default on Windows
         .env("PYTHONUTF8", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(cmd.env.iter().copied())
         .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

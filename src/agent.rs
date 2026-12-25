@@ -1,5 +1,6 @@
 //! The agent that writes and produces an episode, run inside the app: what it is told, and everything it reports
 //! back while it works. The protocol is the streaming JSON of `claude -p`, one object per line in both directions.
+use crate::acp::Acp;
 use crate::episode::Episode;
 use crate::library;
 use crate::job::Cmd;
@@ -11,12 +12,45 @@ use std::time::Instant;
 pub struct Agent {
     pub id: &'static str,
     pub name: &'static str,
-    program: &'static str,
+    pub program: &'static str,
+    speaks: Speaks,
 }
 
-/// The first one is the default. Another agent that speaks the same protocol is one more line; one that does not
-/// also needs its own version of `Agent::command` and `Session::read`.
-pub static AGENTS: [Agent; 1] = [Agent { id: "claude", name: "Claude", program: "claude" }];
+/// How the app talks with an agent.
+enum Speaks {
+    /// the streaming JSON of `claude -p`
+    Claude,
+    /// the Agent Client Protocol, see `acp`
+    Acp {
+        args: &'static [&'static str],
+        env: &'static [(&'static str, &'static str)],
+        /// how it signs in with what its own program remembers, for one that wants to be told
+        login: Option<&'static str>,
+    },
+}
+
+const fn acp(id: &'static str, name: &'static str, program: &'static str, args: &'static [&'static str]) -> Agent {
+    Agent { id, name, program, speaks: Speaks::Acp { args, env: &[], login: None } }
+}
+
+/// OpenCode does everything without asking unless its configuration says otherwise.
+const OPENCODE_ASKS: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#;
+
+/// The first one is the default. Another agent with the Agent Client Protocol is one more line.
+pub static AGENTS: [Agent; 5] = [
+    Agent { id: "claude", name: "Claude", program: "claude", speaks: Speaks::Claude },
+    Agent {
+        speaks: Speaks::Acp { args: &["acp"], env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ASKS)], login: None },
+        ..acp("opencode", "OpenCode", "opencode", &[])
+    },
+    Agent {
+        // signing in is for the person, in a terminal; not a browser that opens by itself
+        speaks: Speaks::Acp { args: &["acp"], env: &[("NO_OPEN_BROWSER", "1")], login: Some("cursor_login") },
+        ..acp("cursor", "Cursor", "cursor-agent", &[])
+    },
+    acp("hermes", "Hermes", "hermes", &["acp"]),
+    acp("qwen", "Qwen", "qwen", &["--acp"]),
+];
 
 pub fn by_id(id: &str) -> &'static Agent {
     AGENTS.iter().find(|a| a.id == id).unwrap_or(&AGENTS[0])
@@ -55,11 +89,15 @@ impl Mode {
         }
     }
 
-    pub fn about(self) -> &'static str {
+    /// What it means for this agent.
+    pub fn about(self, agent: &Agent) -> &'static str {
         match self {
-            Mode::Ask => tr("mode.ask.tip"),
-            Mode::Edits => tr("mode.edits.tip"),
-            Mode::Auto => tr("mode.auto.tip"),
+            Mode::Ask if agent.checks() => tr("mode.ask.tip"),
+            Mode::Ask => tr("mode.ask.free"),
+            Mode::Edits if agent.checks() => tr("mode.edits.tip"),
+            Mode::Edits => tr("mode.edits.free"),
+            Mode::Auto if agent.checks() => tr("mode.auto.tip"),
+            Mode::Auto => tr("mode.auto.free"),
         }
     }
 }
@@ -70,8 +108,28 @@ impl Agent {
         crate::system::find(self.program)
     }
 
+    /// Whether its Auto mode still checks what is risky. The others just go on.
+    pub fn checks(&self) -> bool {
+        matches!(self.speaks, Speaks::Claude)
+    }
+
+    pub fn login(&self) -> Option<&'static str> {
+        match self.speaks {
+            Speaks::Claude => None,
+            Speaks::Acp { login, .. } => login,
+        }
+    }
+
+    /// What stands between the session and an agent with another protocol.
+    pub fn bridge(&'static self, root: &Path, ep: &str, mode: Mode, resume: Option<&str>) -> Option<Acp> {
+        (!self.checks()).then(|| Acp::new(self, root, ep, mode, resume))
+    }
+
     /// `ep` is the episode the session belongs to; `resume` continues an earlier session with everything it knows.
     pub fn command(&self, program: PathBuf, root: &Path, ep: &str, mode: Mode, resume: Option<&str>) -> Cmd {
+        if let Speaks::Acp { args, env, .. } = self.speaks {
+            return Cmd { program, args: args.iter().map(|a| a.to_string()).collect(), cwd: root.into(), env: env.to_vec() };
+        }
         let mut args: Vec<String> = [
             "-p",
             "--input-format",
@@ -95,7 +153,7 @@ impl Agent {
         if let Some(id) = resume {
             args.extend(["--resume".into(), id.into()]);
         }
-        Cmd { program, args, cwd: root.into() }
+        Cmd { program, args, cwd: root.into(), env: vec![] }
     }
 }
 
@@ -130,7 +188,7 @@ pub fn library_prompt(text: &str, guide: Option<&str>, files: &[String]) -> Stri
 }
 
 /// Said to every session, so a short "make it funnier" is about the right episode and stays inside it.
-fn scope(ep: &str) -> String {
+pub fn scope(ep: &str) -> String {
     if ep == library::ID {
         return LIBRARY.into();
     }
@@ -230,6 +288,8 @@ pub struct Session {
     /// to continue it later
     pub id: Option<String>,
     pub model: String,
+    /// who works on it; a session cannot move to another agent
+    agent: String,
     pub busy: bool,
     stopping: bool,
     /// the message being streamed, and which item each of its blocks became
@@ -250,6 +310,10 @@ fn shorten(text: String) -> String {
 }
 
 impl Session {
+    pub fn agent(&self) -> &'static Agent {
+        by_id(&self.agent)
+    }
+
     // ------------------------------------------------------------ to the agent
 
     /// `shown` is what the feed says; a prompt of the app itself is long and in English.
@@ -427,6 +491,10 @@ impl Session {
                 self.noise.clear();
                 true
             }
+            "agent" => {
+                self.agent = o["agent"].as_str().unwrap_or_default().into();
+                false
+            }
             "thinking_tokens" => match self.items.last_mut() {
                 Some(Item::Thought { tokens, .. }) => {
                     *tokens = o["estimated_tokens"].as_u64().unwrap_or(*tokens);
@@ -520,6 +588,11 @@ pub fn told(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
 }
 
+/// Says at the start of a session who works on it.
+pub fn made_by(agent: &Agent) -> String {
+    json!({"type": "system", "subtype": "agent", "agent": agent.id}).to_string()
+}
+
 /// What `Session::replay` needs of one line in either direction, without pictures and signatures.
 pub fn keep(line: &str) -> Option<String> {
     let o: Value = serde_json::from_str(line).ok()?;
@@ -544,6 +617,7 @@ pub fn keep(line: &str) -> Option<String> {
         "system" if o["subtype"] == "init" => {
             json!({"type": "system", "subtype": "init", "session_id": o["session_id"], "model": o["model"]})
         }
+        "system" if o["subtype"] == "agent" => o,
         "result" => json!({"type": "result", "is_error": o["is_error"], "result": o["result"], "duration_ms": o["duration_ms"]}),
         "control_request" if o["request"]["subtype"] == "interrupt" => o,
         _ => return None,

@@ -43,7 +43,8 @@ impl Studio {
 
     fn cast(&self, ep: &Episode) -> impl IntoElement + use<> {
         let sprites = self.root.as_ref().map(|r| r.join("asset_library/sprites"));
-        let rows: Vec<_> = ep.cast.iter().map(|r| role(r, sprites.as_deref())).collect();
+        let library = self.root.as_ref().map(|root| studio::library::load(root));
+        let rows: Vec<_> = ep.cast.iter().map(|r| role(r, sprites.as_deref(), library.as_ref())).collect();
         section("people", tr("overview.cast"), tr("overview.cast.tip"), ep.cast.len())
             .when(ep.cast.is_empty(), |d| d.child(note(tr("overview.no_cast"))))
             .child(div().flex().flex_col().gap(px(10.)).pt(px(4.)).children(rows))
@@ -207,12 +208,13 @@ fn about(ep: &Episode) -> impl IntoElement + use<> {
         .child(div().pt(px(6.)).flex().flex_wrap().gap_x(px(14.)).gap_y(px(4.)).children(facts.into_iter().flatten()))
 }
 
-fn role(r: &Role, sprites: Option<&Path>) -> impl IntoElement + use<> {
+fn role(r: &Role, sprites: Option<&Path>, library: Option<&studio::library::Library>) -> impl IntoElement + use<> {
     let (part, color) = match r.part {
         Part::Presenter => (tr("cast.presenter"), YELLOW),
         Part::Partner => (tr("cast.partner"), ORANGE),
         Part::Supporting => (tr("cast.supporting"), DIM),
     };
+    let gender = library.and_then(|l| studio::library::gender_of(l, &r.name)).map(|g| tr(if g == "wanita" { "cast.female" } else { "cast.male" }));
     let face = sprites.map(|s| s.join(&r.name).join("head/head_smile.png")).filter(|p| p.is_file());
     let mut letters = r.name.chars();
     let name: String = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default();
@@ -239,6 +241,7 @@ fn role(r: &Role, sprites: Option<&Path>) -> impl IntoElement + use<> {
                         .gap(px(7.))
                         .child(div().text_size(px(12.5)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).child(name))
                         .child(note(part).text_color(rgb(color)))
+                        .children(gender.map(|g| note(g).text_color(rgb(DIM))))
                         .child(div().flex_1())
                         .when(r.lines > 0, |d| d.child(note(count("overview.lines", r.lines)))),
                 )

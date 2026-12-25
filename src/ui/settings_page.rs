@@ -287,25 +287,18 @@ impl Studio {
 
         let found = self.agent_program.is_some();
         let agents = studio::agent::AGENTS.iter().map(|a| {
-            let on = a.id == self.settings.agent.id;
-            pill(a.id, "spark", a.name, on).click(cx.listener(move |s, _, _, cx| {
-                s.settings.agent = a;
-                s.agent_program = a.find();
-                s.check_tools(cx);
-                s.save_settings(cx);
-                cx.notify();
-            }))
+            pill(a.id, "spark", a.name, a.id == self.settings.agent.id)
+                .click(cx.listener(move |s, _, window, cx| s.choose_agent(a, window, cx)))
         });
         let modes = Mode::ALL.map(|m| {
-            pill(m.id(), "target", m.label(), m == self.settings.mode).tip(m.about()).click(cx.listener(move |s, _, _, cx| {
-                s.settings.mode = m;
-                s.save_settings(cx);
-                cx.notify();
+            pill(m.id(), "target", m.label(), m == self.settings.mode()).tip(m.about(self.settings.agent)).click(cx.listener(move |s, _, _, cx| {
+                s.set_mode_of(s.settings.agent, m, cx);
             }))
         });
         let agent = field("spark", tr("settings.agent"), tr("settings.agent.tip"))
             .child(
-                line().children(agents).child(div().flex_1()).child(if found {
+                line().children(agents)).child(
+                line().child(note(tr("settings.agent.more")).flex_1().min_w_0()).child(if found {
                     note(tr("settings.installed")).text_color(rgb(GREEN))
                 } else {
                     note(tr("settings.not_installed")).text_color(rgb(ORANGE))

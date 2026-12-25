@@ -338,7 +338,7 @@ fn always_allow_stops_the_questions(cx: &mut TestAppContext) {
     wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
     let heard = fs::read_to_string(b.root().join("heard")).unwrap();
     assert!(heard.contains("\"mode\":\"auto\"") && heard.contains("\"behavior\":\"allow\""));
-    assert_eq!(Settings::load(b.root().join("settings.json")).mode, studio::agent::Mode::Auto, "also the next time");
+    assert_eq!(Settings::load(b.root().join("settings.json")).mode(), studio::agent::Mode::Auto, "also the next time");
 }
 
 #[gpui::test]
@@ -641,4 +641,34 @@ fn a_failed_step_can_be_reported(cx: &mut TestAppContext) {
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(copied.contains("page: ") && copied.contains("== Error"));
     assert_eq!(notice(cx, &studio), fill("report.opened", &[("mail", report::MAIL)]));
+}
+
+#[gpui::test]
+fn another_agent_is_followed_and_keeps_its_session(cx: &mut TestAppContext) {
+    use studio::agent::{Item, by_id};
+    let b = Bench::new();
+    fs::write(b.root().join("stream"), include_str!("../../tests/acp.jsonl")).unwrap();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, _| s.settings.agent = by_id("hermes"));
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1);
+    let heard = || fs::read_to_string(b.root().join("heard")).unwrap();
+    assert!(heard().contains("Produce episode 27_acara") && heard().contains("session/new"));
+    click(cx, "allow");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    assert!(heard().contains("\"optionId\":\"allow_once\""));
+    studio.read_with(cx, |s, _| {
+        assert!(matches!(s.agents["27_acara"].session.items.last(), Some(Item::Ended { ok: true, .. })));
+    });
+
+    // the choice is for new sessions, also after a restart
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| {
+        s.settings.agent = by_id("claude");
+        s.open_root(Some(root), window, cx);
+        assert_eq!((s.agent_here().id, s.agents["27_acara"].session.id.as_deref()), ("hermes", Some("session-h")));
+    });
+    click(cx, "26_kata");
+    assert_eq!(studio.read_with(cx, |s, _| s.agent_here().id), "claude");
 }

@@ -35,8 +35,9 @@ fn pair() -> Pair {
     run(&hub, &["init", "--quiet", "--bare", "--initial-branch=main"]);
     let (here, there) = (root.join("here"), root.join("there"));
     for (i, d) in [&here, &there].into_iter().enumerate() {
-        run(&root, &["clone", "--quiet", hub.to_str().unwrap(), d.to_str().unwrap()]);
-        for (k, v) in [("user.name", "Tes"), ("user.email", "tes@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+        // Git for Windows would check the files out with other line endings
+        run(&root, &["clone", "--quiet", "--config", "core.autocrlf=false", hub.to_str().unwrap(), d.to_str().unwrap()]);
+        for (k, v) in [("user.name", "Tes"), ("user.email", "tes@example.com"), ("commit.gpgsign", "false")] {
             run(d, &["config", k, v]);
         }
         if i == 0 {

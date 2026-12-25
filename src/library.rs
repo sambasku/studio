@@ -29,6 +29,8 @@ pub struct Character {
     pub dir: PathBuf,
     pub name: String,
     pub picture: Option<PathBuf>,
+    /// `pria` or `wanita` from asset_library/characters.json; empty when the file or the name is missing
+    pub gender: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,8 +47,9 @@ pub fn load(root: &Path) -> Library {
     more.sort_by(|a, b| a.name.cmp(&b.name));
     guides.extend(more.iter().filter_map(|f| guide(root, &format!("skill/{}", f.name))));
 
+    let genders = genders(root);
     let sprites = fs::read_dir(root.join("asset_library/sprites")).into_iter().flatten().flatten().map(|e| e.path());
-    let mut characters: Vec<Character> = sprites.filter_map(character).collect();
+    let mut characters: Vec<Character> = sprites.filter_map(|dir| character(dir, &genders)).collect();
     characters.sort_by(|a, b| a.name.cmp(&b.name));
 
     let music = root.join("asset_library/backsound");
@@ -70,13 +73,24 @@ fn guide(root: &Path, name: &str) -> Option<Guide> {
     Some(Guide { path, name: name.into(), title })
 }
 
-fn character(dir: PathBuf) -> Option<Character> {
-    let name = episode::sentence(&dir.file_name()?.to_string_lossy());
+fn character(dir: PathBuf, genders: &serde_json::Value) -> Option<Character> {
+    let folder = dir.file_name()?.to_string_lossy().into_owned();
+    let name = episode::sentence(&folder);
     let mut pictures = episode::files(&dir.join("head"));
     pictures.retain(|f| has_ext(&f.path, &IMAGE));
     // the usual face first
     pictures.sort_by_key(|f| (!f.name.contains("smile"), f.name.clone()));
-    dir.is_dir().then(|| Character { name, picture: pictures.into_iter().next().map(|f| f.path), dir })
+    let gender = genders[&folder]["gender"].as_str().filter(|g| *g == "pria" || *g == "wanita").map(str::to_string);
+    dir.is_dir().then(|| Character { name, picture: pictures.into_iter().next().map(|f| f.path), dir, gender })
+}
+
+fn genders(root: &Path) -> serde_json::Value {
+    fs::read_to_string(root.join("asset_library/characters.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Gender of a sprite folder (`gufron`), when the library knows it.
+pub fn gender_of<'a>(library: &'a Library, folder: &str) -> Option<&'a str> {
+    library.characters.iter().find(|c| c.dir.file_name().is_some_and(|n| n == folder)).and_then(|c| c.gender.as_deref())
 }
 
 /// A guide without the lines that are only for the agents' programs. Headings do not wrap in the app, so one that is

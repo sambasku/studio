@@ -170,6 +170,8 @@ pub struct Studio {
     send: Option<sync::Send>,
     prefs: Option<Prefs>,
     agent_program: Option<PathBuf>,
+    /// ids of the agents on this computer
+    installed: HashSet<&'static str>,
     /// what a production needs on this Mac; empty until it has been checked
     tools: Vec<tools::Check>,
     /// what all episodes share
@@ -369,6 +371,7 @@ impl Studio {
         let mut s = Self {
             root: None,
             agent_program: settings.agent.find(),
+            installed: studio::agent::AGENTS.iter().filter(|a| a.find().is_some()).map(|a| a.id).collect(),
             settings,
             episodes: vec![],
             selected: None,
@@ -629,8 +632,7 @@ impl Studio {
             return false;
         }
         self.selected = Some(id);
-        let hint = if self.in_library() { tr("library.message").into() } else { fill("agent.message", &[("agent", self.settings.agent.name)]) };
-        self.composer.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        self.hint(window, cx);
         (self.rename, self.all_audio) = (None, false);
         self.close_dialogs();
         self.open_needs.clear();
@@ -1095,6 +1097,7 @@ impl Studio {
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tr("create.heading")))
             .child(Input::new(&c.clue).h(px(32.)).text_size(px(13.)))
             .child(note(tip))
+            .child(div().flex().flex_wrap().gap(px(2.)).children(self.agent_pills(cx)))
             .child(
                 div()
                     .flex()

@@ -134,7 +134,9 @@ impl Studio {
             div()
                 .id(id)
                 .debug_selector(|| id.into())
-                .w(px(152.))
+                // narrower in a small window
+                .flex_1()
+                .min_w_0()
                 .p(px(12.))
                 .flex()
                 .flex_col()
@@ -165,6 +167,8 @@ impl Studio {
             .child(note(tr("library.start")).text_center())
             .child(
                 div()
+                    .w_full()
+                    .max_w(px(476.))
                     .flex()
                     .gap(px(10.))
                     .child(card("begin-guide", "book", tr("library.guide"), tr("library.guide.tip"), tr("library.guide.begin")))
@@ -341,6 +345,11 @@ fn tag(glyph: &'static str, name: String) -> Div {
 
 fn character_tile(c: &Character) -> impl IntoElement + use<> {
     let dir = c.dir.clone();
+    let tip = match c.gender.as_deref() {
+        Some("wanita") => format!("{} · {}", c.name, tr("cast.female")),
+        Some("pria") => format!("{} · {}", c.name, tr("cast.male")),
+        _ => c.name.clone(),
+    };
     div()
         .id(SharedString::from(c.name.clone()))
         .w(px(55.))
@@ -355,5 +364,6 @@ fn character_tile(c: &Character) -> impl IntoElement + use<> {
         // only the height: with a width too, gpui keeps the shape of the picture by making it taller
         .child(div().h(px(40.)).children(c.picture.clone().map(|p| img(p).h(px(40.)))))
         .child(div().text_size(px(11.)).text_color(rgb(DIM)).child(c.name.clone()))
+        .tip(tip)
         .click(move |_, _, cx| cx.open_with_system(&dir))
 }

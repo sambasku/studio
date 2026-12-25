@@ -234,7 +234,7 @@ fn a_job_reports_its_lines_and_stops_with_its_children() {
     use futures::{StreamExt, executor::block_on};
     let t = tempfile::tempdir().unwrap();
     let program = common::stand_in(&t.path().join("other"));
-    let to = |what: &str| job::Cmd { program: program.clone(), args: vec![what.into()], cwd: t.path().into() };
+    let to = |what: &str| job::Cmd { program: program.clone(), args: vec![what.into()], cwd: t.path().into(), env: vec![] };
     let (run, rx) = job::start(&to("talk")).unwrap();
     let mut lines = vec![];
     let mut ok = None;
@@ -340,12 +340,13 @@ fn settings_survive_a_restart_and_a_broken_file() {
     let t = tempfile::tempdir().unwrap();
     let file = t.path().join("baru/settings.json");
     let mut s = Settings::load(file.clone());
-    assert_eq!((s.content.clone(), s.agent.id, s.mode), (None, "claude", Mode::Ask));
+    assert_eq!((s.content.clone(), s.agent.id, s.mode()), (None, "claude", Mode::Ask));
     s.content = Some(t.path().join("isi"));
-    s.mode = Mode::Edits;
+    s.set_mode(Mode::Edits);
     s.save().unwrap();
     let mut s = Settings::load(file.clone());
-    assert_eq!(s.mode, Mode::Edits);
+    assert_eq!(s.mode(), Mode::Edits);
+    assert_eq!(s.mode_of(studio::agent::by_id("opencode")), Mode::Ask, "each agent is trusted on its own");
     assert_eq!(s.root(), None, "a folder without the engine is not opened");
     fs::create_dir_all(t.path().join("isi/engine")).unwrap();
     fs::create_dir_all(t.path().join("isi/videos")).unwrap();
@@ -353,7 +354,7 @@ fn settings_survive_a_restart_and_a_broken_file() {
     assert_eq!(s.root(), Some(t.path().join("isi")));
     fs::write(&file, "{rusak").unwrap();
     s = Settings::load(file);
-    assert_eq!((s.content, s.mode), (None, Mode::Ask));
+    assert_eq!((s.content.clone(), s.mode()), (None, Mode::Ask));
 }
 
 /// A sound can be opened, moved in and paused without a speaker being used.
@@ -455,6 +456,7 @@ fn the_library_knows_guides_characters_and_songs() {
         ("asset_library/sprites/cut_sheet.py", ""),
         ("asset_library/sprites/gufron/head/head_calm.png", ""),
         ("asset_library/sprites/gufron/head/head_smile.png", ""),
+        ("asset_library/characters.json", "{\"gufron\": {\"gender\": \"pria\"}, \"sari\": {\"gender\": \"wanita\"}}"),
         ("asset_library/backsound/kapal_belon.mp3", "x"),
         ("asset_library/backsound/catalog.json", "{\"kapal_belon.mp3\": {\"status\": \"izin\"}}"),
     ] {
@@ -471,6 +473,18 @@ fn the_library_knows_guides_characters_and_songs() {
     assert_eq!(library::text(&l.guides[0].path), "# Panduan\nisi\n");
     assert_eq!(l.characters.len(), 1);
     assert!(l.characters[0].name == "Gufron" && l.characters[0].picture.as_ref().unwrap().ends_with("head_smile.png"));
+    assert_eq!(l.characters[0].gender.as_deref(), Some("pria"));
+    assert_eq!(library::gender_of(&l, "gufron"), Some("pria"));
+    assert_eq!(library::gender_of(&l, "nobody"), None);
+
+    fs::write(t.path().join("asset_library/characters.json"), "{\"gufron\": {\"gender\": \"wanita\"}}").unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender.as_deref(), Some("wanita"));
+    fs::write(t.path().join("asset_library/characters.json"), "{\"gufron\": {\"gender\": \"lain\"}}").unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender, None);
+    fs::write(t.path().join("asset_library/characters.json"), "not json").unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender, None);
+    fs::remove_file(t.path().join("asset_library/characters.json")).unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender, None);
     assert_eq!((l.songs[0].title.as_str(), l.songs[0].status.as_str()), ("Kapal belon", "izin"));
 
     let file = drop_file(t.path(), "lagu baru.mp3", "suara");
