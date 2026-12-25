@@ -462,6 +462,9 @@ fn the_library_knows_guides_characters_and_songs() {
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::write(to, body).unwrap();
     }
+    fs::write(t.path().join("long.md"), "---\nname: x\n---\n# A title that is much too long to fit on one line of the window at any size\n# Short\n").unwrap();
+    let text = library::text(&t.path().join("long.md"));
+    assert_eq!(text, "**A title that is much too long to fit on one line of the window at any size**\n# Short\n");
     let l = library::load(t.path());
     let guides: Vec<_> = l.guides.iter().map(|g| (g.name.as_str(), g.title.as_str())).collect();
     assert_eq!(guides, [("SKILL.md", "Panduan"), ("skill/audio.md", "Suara dan musik")]);

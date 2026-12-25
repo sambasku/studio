@@ -79,11 +79,16 @@ fn character(dir: PathBuf) -> Option<Character> {
     dir.is_dir().then(|| Character { name, picture: pictures.into_iter().next().map(|f| f.path), dir })
 }
 
-/// A guide without the lines that are only for the agents' programs.
+/// A guide without the lines that are only for the agents' programs. Headings do not wrap in the app, so one that is
+/// too long for a line becomes a bold paragraph.
 pub fn text(guide: &Path) -> String {
     let all = fs::read_to_string(guide).unwrap_or_default();
     let body = all.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n")).map(|(_, body)| body.to_string());
-    body.unwrap_or(all)
+    let line = |l: &str| match l.trim_start_matches('#') {
+        title if title.len() < l.len() && title.starts_with(' ') && l.chars().count() > 58 => format!("**{}**", title.trim()),
+        _ => l.to_string(),
+    };
+    body.unwrap_or(all).split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The folder where files wait for the agent. Git never sees it.
