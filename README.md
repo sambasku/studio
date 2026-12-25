@@ -112,6 +112,8 @@ Riwayatnya seperti daftar commit di GitHub. Isinya diambil dari `notes.md`, bagi
 
 ![Pemutar video](docs/video.jpg)
 
+**Make voice** muncul kalau naskahnya sudah ada, belum ada audio, dan VoiceStudio terpasang. Studio membuka VoiceStudio kalau belum terbuka, menyiapkan dan memeriksa teksnya, lalu membuat suara per karakter. Hasilnya langsung dipakai sebagai audio episode dan mengisi butir "Suara" di daftar kebutuhan. Dengarkan dulu sebelum lanjut. Rekaman yang sudah ada tidak pernah diganti; kalau naskah berubah sesudahnya, tombolnya menjadi **Make the voice again**.
+
 ### Script
 
 Copy untuk ditempel ke ElevenLabs, Check menjalankan `check_narasi.py`. Kalau file diubah agent saat kamu sedang mengedit, aplikasi bertanya versi mana yang dipakai.

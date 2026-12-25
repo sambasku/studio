@@ -1203,3 +1203,44 @@ fn another_agent_goes_on_with_the_work(cx: &mut TestAppContext) {
         assert_eq!(s.crew_of(s.episodes.iter().find(|e| e.id == "27_acara").unwrap()), ["claude"]);
     });
 }
+
+#[gpui::test]
+fn the_voice_is_made_here_and_answers_its_item(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    // the Python of the project has Whisper, so no other one on this computer is started
+    for lib in ["lib/python3.9", "Lib"] {
+        fs::create_dir_all(b.root().join(".venv-video").join(lib).join("site-packages/whisper")).unwrap();
+    }
+    let needs = b.ep("27_acara").join("requirement.md");
+    fs::write(&needs, format!("{NEEDS}\n## Suara\n\n- [ ] Dialog Napi dari [elevenlabs.txt](elevenlabs.txt), satu take utuh.\n")).unwrap();
+    let (studio, cx) = b.open(cx);
+    click(cx, "make-voice");
+    // the work stays with its episode
+    click(cx, "26_kata");
+    let made = b.ep("27_acara").join("input/voicestudio/VoiceStudio_27_jeda.wav");
+    wait(cx, &studio, |s| made.is_file() && s.job.is_none() && !s.opening_voice);
+    let log = studio.read_with(cx, |s, _| s.log.join("\n"));
+    assert!(log.contains("voicestudio.py narasi.md") && log.contains("check_narasi.py") && log.contains("vs_generate.py . --speed 1.1"), "{log}");
+    let text = fs::read_to_string(&needs).unwrap();
+    assert!(text.contains("- [x] Dialog Napi") && text.contains("Berkas: `input/voicestudio/VoiceStudio_27_jeda.wav`."), "{text}");
+    assert!(text.contains("- [ ] **1. Beranda Kamus**"));
+    assert!(!b.ep("26_kata").join("input/voicestudio").exists());
+
+    click(cx, "27_acara");
+    studio.update_in(cx, |s, window, cx| {
+        s.reload(cx);
+        let ep = s.current().unwrap().clone();
+        assert!(ep.audio[0].in_use && ep.needs[2].links[0].file.is_some());
+        assert!(s.voice_button(&ep, cx).is_none(), "it is there");
+        // without the file the item is open again
+        s.trash = |p| fs::remove_file(p);
+        s.throw_away(&made, window, cx);
+        let ep = s.current().unwrap().clone();
+        assert!(!ep.needs[2].done && s.voice_button(&ep, cx).is_some());
+        // a recording is never replaced
+        fs::write(ep.dir.join("input/ElevenLabs.mp3"), "x").unwrap();
+        s.reload(cx);
+        let ep = s.current().unwrap().clone();
+        assert!(s.voice_button(&ep, cx).is_none());
+    });
+}

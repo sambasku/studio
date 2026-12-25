@@ -29,6 +29,10 @@ fn main() {
 /// The project's Python: prints its arguments, and does what each script leaves behind.
 fn python(args: &[String]) {
     println!("{}", args.join(" "));
+    if args[0].ends_with("vs_generate.py") {
+        fs::create_dir_all("input/voicestudio").unwrap();
+        fs::write("input/voicestudio/VoiceStudio_27_jeda.wav", "RIFF").unwrap();
+    }
     if args[0].ends_with("check_narasi.py") {
         if Path::new("gagal").exists() {
             println!("FAIL jumlah_kata");

@@ -28,7 +28,7 @@ impl Studio {
             // made again only when someone asks for it, with the buttons in the list
             (tr("stage.published").into(), String::new(), None)
         } else if let State::Blocked(why) = voice[0].1 {
-            (why.to_string(), tr("next.audio.tip").into(), None)
+            (why.to_string(), tr("next.audio.tip").into(), self.voice_button(ep, cx))
         } else if !voice_done {
             let go = button("go-voice", tr("next.voice.go"), Some("play"), Look::Main)
                 .click(cx.listener(move |s, _, window, cx| s.run_steps(voice_steps.clone(), window, cx)));
@@ -336,6 +336,7 @@ fn step_icon(step: Step) -> &'static str {
         Step::Render => "film",
         Step::Assemble => "layers",
         Step::Captions => "captions",
+        Step::Voice => "wave",
         Step::CheckScript | Step::VoiceText => "script",
     }
 }

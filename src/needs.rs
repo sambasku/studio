@@ -77,7 +77,8 @@ fn quoted(text: &str) -> impl Iterator<Item = &str> {
 
 fn links(line: &str, done: bool, files: &[&Media]) -> Vec<Link> {
     let (item, ours) = split_files(line);
-    let find = |name: &str| files.iter().find(|f| f.name == name).map(|f| (*f).clone());
+    // the voice lies one folder deeper: `input/voicestudio/x.wav`
+    let find = |name: &str| files.iter().find(|f| f.name == name.rsplit('/').next().unwrap_or(name)).map(|f| (*f).clone());
     let mut all: Vec<Link> = ours.iter().map(|n| Link { name: n.to_string(), file: find(n), ours: true }).collect();
     for q in quoted(item) {
         let name = q.rsplit('/').next().unwrap_or(q);
@@ -144,6 +145,17 @@ pub(crate) fn plain(text: &str) -> String {
     }
     out.push_str(rest);
     out.replace("**", "").replace('`', "").trim().to_string()
+}
+
+/// The open item that asks for the voices: the first one under the heading "Suara".
+pub fn voice(text: &str) -> Option<&str> {
+    let mut here = false;
+    text.lines().find(|l| {
+        if l.starts_with('#') {
+            here = l.to_lowercase().contains("suara");
+        }
+        here && l.starts_with("- [ ] ")
+    })
 }
 
 /// Change one line of the file. It is read again first, so edits made meanwhile are kept.

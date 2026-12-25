@@ -85,7 +85,9 @@
 
   "blocked.assemble": "assemble the video first",
   "blocked.music": "no music in work/music.txt",
+  "blocked.has_audio": "There is a recording already.",
   "blocked.no_audio": "no audio yet",
+  "blocked.no_script": "There is no script to read yet.",
   "blocked.pick_audio": "choose which audio to use",
   "blocked.python": "Python for the engine was not found in the content folder",
   "blocked.render": "render first",
@@ -459,6 +461,7 @@
   "stale.audio": "audio is newer",
   "stale.captions": "video is newer",
   "stale.render": "render is newer",
+  "stale.script": "The script is newer than this voice.",
   "stale.scenes": "scenes are newer",
 
   "step.assemble": "Assemble + QA",
@@ -479,6 +482,8 @@
   "step.tighten.tip": "Long pauses are cut. The original recording moves to input/asli.",
   "step.transcribe": "Transcribe",
   "step.transcribe.tip": "Whisper notes the time of every word for captions and lip movement.",
+  "step.voice": "Make the voice",
+  "step.voice.tip": "VoiceStudio reads the script on this computer, each character with a voice of its own. It takes some minutes. Listen to it before you go on.",
   "step.voice_text": "Make voicestudio.txt",
   "step.voice_text.tip": "The clean text is made again from elevenlabs.txt.",
 
@@ -607,5 +612,9 @@
   "workspace.opened": "{name} opened.",
   "workspace.tip": "Whose episodes these are. Click to change or to make a workspace.",
   "workspace.title": "Workspaces",
-  "workspace.where": "Place..."
+  "workspace.where": "Place...",
+  "voice.again": "Make the voice again",
+  "voice.make": "Make voice",
+  "voice.not_open": "VoiceStudio did not open. Open it yourself, then try again.",
+  "voice.opening": "Opening VoiceStudio..."
 }

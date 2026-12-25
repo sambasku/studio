@@ -1,7 +1,7 @@
 //! The production order of engine/README.md as steps that can be run, with their state read from the files
 //! each step leaves in work/. The commands are the documented ones; no engine logic is repeated here.
 use crate::chime::Chime;
-use crate::episode::{Episode, files, version};
+use crate::episode::{Episode, Place, files, version};
 use crate::job::Cmd;
 use crate::system;
 use crate::text::tr;
@@ -19,6 +19,8 @@ pub enum Step {
     Render,
     Assemble,
     Captions,
+    /// the narration by VoiceStudio, for an episode without a recording
+    Voice,
     /// not part of the order: buttons in the script tab
     CheckScript,
     VoiceText,
@@ -47,6 +49,7 @@ impl Step {
             Step::Render => tr("step.render"),
             Step::Assemble => tr("step.assemble"),
             Step::Captions => tr("step.captions"),
+            Step::Voice => tr("step.voice"),
             Step::CheckScript => tr("step.check_script"),
             Step::VoiceText => tr("step.voice_text"),
         }
@@ -62,6 +65,7 @@ impl Step {
             Step::Render => tr("step.render.tip"),
             Step::Assemble => tr("step.assemble.tip"),
             Step::Captions => tr("step.captions.tip"),
+            Step::Voice => tr("step.voice.tip"),
             Step::CheckScript => tr("step.check_script.tip"),
             Step::VoiceText => tr("step.voice_text.tip"),
         }
@@ -70,6 +74,17 @@ impl Step {
     pub fn state(self, ep: &Episode) -> State {
         use State::*;
         let work = ep.dir.join("work");
+        if self == Step::Voice {
+            let script = ep.dir.join("elevenlabs.txt");
+            return match ep.audio.first() {
+                _ if fs::read_to_string(&script).unwrap_or_default().trim().is_empty() => Blocked(tr("blocked.no_script")),
+                // a recording is the voice of the episode; nothing takes its place
+                Some(_) if ep.audio.iter().any(|a| a.place != Place::VoiceStudio) => Blocked(tr("blocked.has_audio")),
+                Some(a) if modified(&script) > Some(a.file.modified) => Stale(tr("stale.script")),
+                Some(_) => Done,
+                None => Ready,
+            };
+        }
         let voice = ep.audio.iter().find(|a| a.in_use).map(|a| &a.file);
         let Some(voice) = voice.filter(|_| !matches!(self, Step::CheckScript | Step::VoiceText)) else {
             return match self {
@@ -121,7 +136,7 @@ impl Step {
                     None => Ready,
                 },
             },
-            Step::CheckScript | Step::VoiceText => Ready,
+            Step::CheckScript | Step::VoiceText | Step::Voice => Ready,
         }
     }
 
@@ -132,8 +147,13 @@ impl Step {
         let args: Vec<String> = match self {
             Step::Tighten => vec![engine("tighten.py")],
             Step::Transcribe => {
-                program = whisper_python().unwrap_or(program);
+                program = whisper_python(root).unwrap_or(program);
                 vec![engine("transcribe.py")]
+            }
+            // cuts what it makes into lines with Whisper
+            Step::Voice => {
+                program = whisper_python(root).unwrap_or(program);
+                vec![engine("vs_generate.py"), ".".into(), "--speed".into(), "1.1".into()]
             }
             Step::Pauses => vec![engine("analyze_audio.py")],
             Step::Hook => scene_script("hook"),
@@ -164,7 +184,7 @@ impl Step {
     pub fn sound(self) -> Option<Chime> {
         match self {
             Self::Render | Self::Assemble | Self::Captions => Some(Chime::Render),
-            Self::Pauses => Some(Chime::Narration),
+            Self::Pauses | Self::Voice => Some(Chime::Narration),
             _ => None,
         }
     }
@@ -175,10 +195,16 @@ pub fn python(root: &Path) -> Result<PathBuf, String> {
     p.is_file().then_some(p).ok_or_else(|| tr("blocked.python").into())
 }
 
-/// The Python with openai-whisper: $SAMBASKU_WHISPER_PYTHON, else a pyenv version that has it.
-pub(crate) fn whisper_python() -> Option<PathBuf> {
+/// The Python with openai-whisper: $SAMBASKU_WHISPER_PYTHON, the project's own, else a pyenv version that has it.
+pub(crate) fn whisper_python(root: &Path) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SAMBASKU_WHISPER_PYTHON") {
         return Some(p.into());
+    }
+    let venv = root.join(".venv-video");
+    let mut libs: Vec<PathBuf> = fs::read_dir(venv.join("lib")).into_iter().flatten().flatten().map(|d| d.path()).collect();
+    libs.push(venv.join("Lib"));
+    if libs.iter().any(|l| l.join("site-packages/whisper").is_dir()) {
+        return python(root).ok();
     }
     if system::WINDOWS {
         let versions = system::home().join(".pyenv/pyenv-win/versions");

@@ -199,6 +199,8 @@ pub struct Studio {
     choosing: Option<Choosing>,
     /// the other agents are shown in place of the one that works here
     switching: bool,
+    /// VoiceStudio was asked to open
+    opening_voice: bool,
     /// the episode that goes to the Trash when the person says so
     deleting: Option<String>,
     sorting: Option<Sorting>,
@@ -450,6 +452,7 @@ impl Studio {
             menus: HashMap::new(),
             choosing: None,
             switching: false,
+            opening_voice: false,
             deleting: None,
             sorting: None,
             spaces: None,
@@ -1045,9 +1048,10 @@ impl Studio {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match (self.trash)(path) {
             Ok(()) => {
-                let linked = |n: &&Need| n.links.iter().any(|l| l.ours && l.name == name);
-                for need in self.current().map(|e| e.needs.clone()).unwrap_or_default().iter().filter(linked) {
-                    self.unlink(need, &name, window, cx);
+                for need in &self.current().map(|e| e.needs.clone()).unwrap_or_default() {
+                    if let Some(l) = need.links.iter().find(|l| l.ours && l.name.rsplit('/').next() == Some(&name)) {
+                        self.unlink(need, &l.name, window, cx);
+                    }
                 }
                 self.tell(fill("trash.done", &[("name", &name)]), false, window, cx)
             }
@@ -1224,6 +1228,12 @@ impl Studio {
     }
 
     fn run_steps(&mut self, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected.clone() {
+            self.run_steps_of(id, steps, window, cx);
+        }
+    }
+
+    fn run_steps_of(&mut self, id: String, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(j) = &self.job {
             let text = fill("job.still_running", &[("step", j.step.title()), ("episode", &j.ep)]);
             return self.tell(text, true, window, cx);
@@ -1232,7 +1242,6 @@ impl Studio {
         if !self.save(window, cx) {
             return;
         }
-        let Some(id) = self.selected.clone() else { return };
         self.player = None;
         self.log.clear();
         self.log_list.reset(0);
@@ -1328,6 +1337,9 @@ impl Studio {
             return self.tell(self.log_title.clone(), false, window, cx);
         }
         self.results.insert((j.ep.clone(), j.step), ok);
+        if ok && j.step == Step::Voice {
+            self.voice_answers(&j.ep, window, cx);
+        }
         if ok && !j.queue.is_empty() {
             return self.start_next(j.ep, j.queue, false, window, cx);
         }
@@ -1345,6 +1357,18 @@ impl Studio {
         let said = &self.log[j.first_line..];
         let end = said[said.len().saturating_sub(40)..].join("\n");
         self.fail(self.log_title.clone(), &end, cx);
+    }
+
+    /// The item of requirement.md that asks for the voices has its file now.
+    fn voice_answers(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // read from the disk, as another episode may be open by now
+        let Some(ep) = self.episodes.iter().find(|e| e.id == id).and_then(|e| episode::load(&e.dir)) else { return };
+        let Some(made) = ep.audio.iter().find(|a| a.place == episode::Place::VoiceStudio).map(|a| format!("voicestudio/{}", a.file.name)) else { return };
+        let dir = ep.dir.clone();
+        let text = std::fs::read_to_string(dir.join("requirement.md")).unwrap_or_default();
+        if let Some(line) = needs::voice(&text) {
+            self.change_needs(&dir, window, cx, |file| needs::link(file, line, &[made]));
+        }
     }
 
     fn stop_job(&mut self, _: &mut Window, cx: &mut Context<Self>) {

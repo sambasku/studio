@@ -115,7 +115,7 @@ fn python(root: &Path) -> Result<String, String> {
 
 fn whisper(root: &Path) -> Result<String, String> {
     let own = || pipeline::python(root).ok().filter(|p| lacks(p, &["whisper"]).is_some_and(|m| m.is_empty()));
-    let python = pipeline::whisper_python().filter(|p| p.is_file()).or_else(own).ok_or_else(none)?;
+    let python = pipeline::whisper_python(root).filter(|p| p.is_file()).or_else(own).ok_or_else(none)?;
     version(&python.to_string_lossy(), "--version").map(|v| format!("Python {v}"))
 }
 
@@ -127,9 +127,19 @@ fn music(root: &Path) -> Result<String, String> {
     }
 }
 
+/// Whether VoiceStudio is open and takes work.
+pub fn voicestudio_answers() -> bool {
+    net::TcpStream::connect_timeout(&([127, 0, 0, 1], VOICESTUDIO).into(), Duration::from_millis(200)).is_ok()
+}
+
+/// Open it behind the window. Returns false where that is not possible.
+pub fn open_voicestudio() -> bool {
+    system::MAC && system::program("open").args(["-g", "-a", "VoiceStudio"]).status().is_ok_and(|s| s.success())
+}
+
 fn voicestudio() -> Result<String, String> {
     let app = |dir: PathBuf| dir.join("VoiceStudio.app").is_dir();
-    let open = net::TcpStream::connect_timeout(&([127, 0, 0, 1], VOICESTUDIO).into(), Duration::from_millis(200)).is_ok();
+    let open = voicestudio_answers();
     // where it is installed is only known on macOS
     if !open && !app("/Applications".into()) && !app(system::home().join("Applications")) {
         return Err(none());

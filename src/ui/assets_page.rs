@@ -5,6 +5,7 @@ use super::*;
 use studio::episode::{Audio, Media, Place, VIDEO, has_ext};
 use studio::media::{clock, size};
 use studio::needs::{Link, Need};
+use studio::pipeline::State;
 use studio::text::{count, fill, tr};
 
 const TILE: f32 = 96.;
@@ -126,6 +127,7 @@ impl Studio {
                         )
                     })
                     .child(div().flex_1())
+                    .children(self.voice_button(ep, cx))
                     .when(hidden > 0 || (self.all_audio && clips > FEW), |d| {
                         let label = if self.all_audio { tr("audio.fewer") } else { tr("audio.all_clips") };
                         d.child(button("all-audio", label, None, Look::Quiet).mr(px(-8.)).click(cx.listener(
@@ -153,6 +155,52 @@ impl Studio {
                 )
             })
             .when(!rows.is_empty(), |d| d.child(div().mx(px(-8.)).flex().flex_col().children(rows)))
+    }
+
+    /// Makes the narration here, for an episode whose script is there and whose recording is not.
+    pub(super) fn voice_button(&self, ep: &Episode, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let state = Step::Voice.state(ep);
+        let here = cfg!(test) || self.tools.iter().any(|t| t.name == "VoiceStudio" && t.ok);
+        if ep.published || !here || !matches!(state, State::Ready | State::Stale(_)) {
+            return None;
+        }
+        let (label, tip) = match state {
+            State::Stale(why) => (tr("voice.again"), format!("{why} {}", tr("step.voice.tip"))),
+            _ => (tr("voice.make"), tr("step.voice.tip").to_string()),
+        };
+        if self.opening_voice {
+            return Some(button("make-voice", tr("voice.opening"), Some("wave"), Look::Quiet));
+        }
+        Some(button("make-voice", label, Some("wave"), Look::Main).tip(tip).click_if(self.job.is_none(), cx.listener(|s, _, window, cx| s.make_voice(window, cx))))
+    }
+
+    /// VoiceStudio is opened when it is not, and then does the work. The text it reads is made and checked first.
+    fn make_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        self.opening_voice = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let answers = || cx.background_executor().spawn(async { cfg!(test) || studio::tools::voicestudio_answers() });
+            let mut ready = answers().await;
+            if !ready && cx.background_executor().spawn(async { studio::tools::open_voicestudio() }).await {
+                for _ in 0..90 {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    ready = answers().await;
+                    if ready {
+                        break;
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |s, window, cx| {
+                s.opening_voice = false;
+                cx.notify();
+                if !ready {
+                    return s.tell(tr("voice.not_open").into(), true, window, cx);
+                }
+                s.run_steps_of(id, vec![Step::VoiceText, Step::CheckScript, Step::Voice], window, cx);
+            });
+        })
+        .detach();
     }
 
     fn audio_row(&self, a: &Audio, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -295,7 +343,7 @@ impl Studio {
     }
 
     fn screen_section(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let answers = |f: &Media| ep.needs.iter().find(|n| n.links.iter().any(|l| l.name == f.name)).map(|n| n.label().to_string());
+        let answers = |f: &Media| ep.needs.iter().find(|n| n.links.iter().any(|l| l.file.as_ref().is_some_and(|l| l.path == f.path))).map(|n| n.label().to_string());
         let tiles: Vec<_> = ep.screens.iter().map(|f| self.tile(f, answers(f), cx)).collect();
         div()
             .flex()
