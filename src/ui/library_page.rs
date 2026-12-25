@@ -134,7 +134,9 @@ impl Studio {
             div()
                 .id(id)
                 .debug_selector(|| id.into())
-                .w(px(152.))
+                // narrower in a small window
+                .flex_1()
+                .min_w_0()
                 .p(px(12.))
                 .flex()
                 .flex_col()
@@ -165,6 +167,8 @@ impl Studio {
             .child(note(tr("library.start")).text_center())
             .child(
                 div()
+                    .w_full()
+                    .max_w(px(476.))
                     .flex()
                     .gap(px(10.))
                     .child(card("begin-guide", "book", tr("library.guide"), tr("library.guide.tip"), tr("library.guide.begin")))
