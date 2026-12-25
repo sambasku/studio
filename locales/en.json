@@ -252,6 +252,8 @@
   "overview.about": "Summary",
   "overview.cast": "Characters",
   "overview.cast.tip": "Who speaks or appears, from the script.",
+  "cast.male": "Male",
+  "cast.female": "Female",
   "overview.history": "History",
   "overview.history.tip": "Improvements from notes.md and the commits of this episode, newest first.",
   "overview.lines": "{n} line|{n} lines",

@@ -455,6 +455,7 @@ fn the_library_knows_guides_characters_and_songs() {
         ("asset_library/sprites/cut_sheet.py", ""),
         ("asset_library/sprites/gufron/head/head_calm.png", ""),
         ("asset_library/sprites/gufron/head/head_smile.png", ""),
+        ("asset_library/characters.json", "{\"gufron\": {\"gender\": \"pria\"}, \"sari\": {\"gender\": \"wanita\"}}"),
         ("asset_library/backsound/kapal_belon.mp3", "x"),
         ("asset_library/backsound/catalog.json", "{\"kapal_belon.mp3\": {\"status\": \"izin\"}}"),
     ] {
@@ -471,6 +472,18 @@ fn the_library_knows_guides_characters_and_songs() {
     assert_eq!(library::text(&l.guides[0].path), "# Panduan\nisi\n");
     assert_eq!(l.characters.len(), 1);
     assert!(l.characters[0].name == "Gufron" && l.characters[0].picture.as_ref().unwrap().ends_with("head_smile.png"));
+    assert_eq!(l.characters[0].gender.as_deref(), Some("pria"));
+    assert_eq!(library::gender_of(&l, "gufron"), Some("pria"));
+    assert_eq!(library::gender_of(&l, "nobody"), None);
+
+    fs::write(t.path().join("asset_library/characters.json"), "{\"gufron\": {\"gender\": \"wanita\"}}").unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender.as_deref(), Some("wanita"));
+    fs::write(t.path().join("asset_library/characters.json"), "{\"gufron\": {\"gender\": \"lain\"}}").unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender, None);
+    fs::write(t.path().join("asset_library/characters.json"), "not json").unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender, None);
+    fs::remove_file(t.path().join("asset_library/characters.json")).unwrap();
+    assert_eq!(library::load(t.path()).characters[0].gender, None);
     assert_eq!((l.songs[0].title.as_str(), l.songs[0].status.as_str()), ("Kapal belon", "izin"));
 
     let file = drop_file(t.path(), "lagu baru.mp3", "suara");
