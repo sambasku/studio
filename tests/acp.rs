@@ -1,4 +1,5 @@
-//! Agents with the Agent Client Protocol, read from a recorded session of Hermes (tests/acp.jsonl).
+//! Agents with the Agent Client Protocol, read from recorded sessions of Hermes (tests/acp.jsonl) and OpenCode
+//! (tests/acp-opencode.jsonl).
 use serde_json::{Value, json};
 use std::path::Path;
 use studio::acp::{Acp, Out};
@@ -250,4 +251,33 @@ fn a_plan_stays_one_step() {
     }
     let plans: Vec<&str> = t.session.items.iter().filter_map(|i| if let Item::Used(u) = i { Some(u.output.as_str()) } else { None }).collect();
     assert_eq!(plans, ["[x] Naskah"]);
+}
+
+#[test]
+fn opencode_reads_the_mobile_app_without_a_question() {
+    let mut t = Talk::new("opencode", Mode::Ask, None);
+    t.say("Ganti dua");
+    let mut asked = vec![];
+    for line in include_str!("acp-opencode.jsonl").lines() {
+        t.hear(line);
+        if let Some(ask) = t.session.asks.first() {
+            asked.push((ask.tool.sort(), ask.tool.line(Path::new("/content")).1, ask.tool.changed()));
+            let yes = t.session.allow(0).unwrap();
+            let out = t.acp.tell(&yes);
+            t.pass(out);
+        }
+    }
+    assert_eq!(asked, [(Sort::Edit, "notes.md".into(), (1, 1)), (Sort::Run, "wc -l notes.md".into(), (0, 0))]);
+    let once = t.sent.iter().filter(|m| m["result"]["outcome"]["optionId"] == "once").count();
+    assert_eq!((once, t.sent.iter().filter(|m| m["error"].is_object()).count()), (3, 1), "it writes the file itself");
+    let seen = shown(&t.session);
+    let tools: Vec<&String> = seen.iter().filter(|l| ["Read", "Edit", "Run"].iter().any(|k| l.starts_with(k))).collect();
+    assert_eq!(tools, [
+        "Read \"notes.md\" (0, 0) Done",
+        "Read \"/mobile/lib/a.dart\" (0, 0) Done",
+        "Edit \"notes.md\" (1, 1) Done",
+        "Run \"wc -l notes.md\" (0, 0) Done"
+    ]);
+    assert_eq!(t.ended(), (true, false, ""));
+    assert_eq!(shown(&Session::replay(&t.log.join("\n"))), seen);
 }
