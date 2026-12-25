@@ -3,7 +3,7 @@
 use gpui::*;
 use gpui_component::{Theme, ThemeMode};
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub const BACK: u32 = 0x161616;
 pub const SIDE: u32 = 0x1c1c1c;
@@ -22,8 +22,30 @@ pub const ORANGE: u32 = 0xff9f5a;
 pub const PINK: u32 = 0xf08fb8;
 pub const CLEAR: u32 = 0x00000000;
 
-/// Commands, their output and commit hashes.
-pub const CODE: &str = "Menlo";
+/// The letters of the window, and those of commands, their output and commit hashes.
+static FONTS: OnceLock<(SharedString, SharedString)> = OnceLock::new();
+
+pub fn letters() -> SharedString {
+    FONTS.get().map_or(".SystemUIFont".into(), |f| f.0.clone())
+}
+pub fn code() -> SharedString {
+    FONTS.get().map_or("Menlo".into(), |f| f.1.clone())
+}
+
+/// The first of these fonts this computer has; Linux has no fixed one for its windows.
+fn choose_fonts(cx: &App) -> (SharedString, SharedString) {
+    if cfg!(target_os = "macos") {
+        return (".SystemUIFont".into(), "Menlo".into());
+    }
+    let have = cx.text_system().all_font_names();
+    let first = |names: &[&'static str], or: &'static str| {
+        SharedString::from(names.iter().find(|n| have.iter().any(|h| h == *n)).copied().unwrap_or(or))
+    };
+    let code = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Ubuntu Mono", "Ubuntu Sans Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"];
+    let text = ["Inter", "Adwaita Sans", "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", "Open Sans", "DejaVu Sans", "Liberation Sans"];
+    let windows = cfg!(target_os = "windows");
+    (if windows { ".SystemUIFont".into() } else { first(&text, TITLE) }, first(&code, if windows { "Consolas" } else { "monospace" }))
+}
 /// Poppins, close to the lettering of the logo, for the word "Studio" next to it.
 pub const TITLE: &str = "Poppins";
 
@@ -39,8 +61,11 @@ pub fn setup(cx: &mut App) {
     let poppins = Cow::Borrowed(include_bytes!("../../assets/fonts/Poppins-Medium.ttf").as_slice());
     cx.text_system().add_fonts(vec![poppins]).expect("Poppins from assets/fonts");
 
+    let _ = FONTS.set(choose_fonts(cx));
+
     Theme::change(ThemeMode::Dark, None, cx);
     let t = Theme::global_mut(cx);
+    (t.font_family, t.mono_font_family) = (letters(), code());
     let c = |v: u32| Hsla::from(rgb(v));
     t.background = c(SIDE);
     t.foreground = c(TEXT);
@@ -58,6 +83,12 @@ pub fn setup(cx: &mut App) {
     t.scrollbar_thumb_hover = c(DIM);
     t.radius = px(6.);
     t.shadow = false;
+    // the bar with the buttons of the window, on Windows and Linux
+    t.title_bar = c(SIDE);
+    t.title_bar_border = c(LINE);
+    t.secondary_hover = c(ACTIVE);
+    t.secondary_active = c(LINE);
+    t.secondary_foreground = c(TEXT);
 }
 
 macro_rules! icons {
@@ -66,17 +97,20 @@ macro_rules! icons {
     };
 }
 icons!(
-    "alert", "bolt", "book", "branch", "calendar", "captions", "check", "clapper", "clock", "close", "commit",
-    "copy", "down", "download", "film", "folder", "full", "gear", "hash", "home", "image", "layers", "left", "link",
-    "list", "mic", "music", "paste", "pause", "pencil", "people", "phone", "play", "plus", "redo", "right",
-    "scissors", "script", "search", "sent", "spark", "spin", "stop", "target", "terminal", "thought", "trash",
-    "tray", "upload", "user", "wave", "web", "window", "words"
+    "alert", "bolt", "book", "branch", "calendar", "captions", "check", "clapper", "clock", "close", "cog", "commit",
+    "copy", "down", "download", "film", "folder", "full", "hash", "home", "image", "layers", "left", "link",
+    "list", "mail", "mic", "music", "paste", "pause", "pencil", "people", "phone", "play", "plus", "redo", "right",
+    "scissors", "script", "search", "sent", "spark", "speaker", "spin", "stop", "target", "terminal", "thought", "trash",
+    "tray", "upload", "user", "wave", "web", "window", "window-close", "window-maximize", "window-minimize", "window-restore",
+    "words"
 );
 
 pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // the controls of gpui-component ask for theirs by path
+        let path = path.trim_start_matches("icons/").trim_end_matches(".svg");
         Ok(ICONS.iter().find(|(n, _)| *n == path).map(|(_, body)| Cow::Borrowed(*body)))
     }
 

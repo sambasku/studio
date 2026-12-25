@@ -1,9 +1,8 @@
 //! Running one command: its output line by line, and a stop that also reaches its worker processes.
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use std::io::{self, BufReader, Read, Write as _};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -21,9 +20,10 @@ pub enum Event {
     End(bool),
 }
 
-/// The running process group. Dropping it stops the group, so closing the app leaves no render behind.
+/// The running program and everything it started. Dropping it stops them all, so closing the app leaves no render
+/// behind.
 pub struct Running {
-    group: i32,
+    group: Group,
     ended: Arc<AtomicBool>,
     input: Option<ChildStdin>,
 }
@@ -38,8 +38,7 @@ impl Running {
 
     pub fn stop(&self) {
         if !self.ended.load(Ordering::SeqCst) {
-            // SAFETY: plain system call; the group was created by us in `start` and has not been reaped yet
-            unsafe { libc::killpg(self.group, libc::SIGTERM) };
+            self.group.stop();
         }
     }
 }
@@ -60,23 +59,26 @@ pub fn talk(cmd: &Cmd) -> io::Result<(Running, UnboundedReceiver<Event>)> {
 }
 
 fn spawn(cmd: &Cmd, input: Stdio) -> io::Result<(Running, UnboundedReceiver<Event>)> {
-    let mut child = Command::new(&cmd.program)
+    let mut command = crate::system::program(&cmd.program);
+    command
         .args(&cmd.args)
         .current_dir(&cmd.cwd)
-        .env("PATH", crate::media::tool_path())
         .env("PYTHONUNBUFFERED", "1")
-        .env("PYTHONIOENCODING", "utf-8")
+        // the engine reads and writes UTF-8 without saying so, which is not the default on Windows
+        .env("PYTHONUTF8", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(input)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()?;
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn()?;
+    let group = Group::new(&child);
     let (tx, rx) = unbounded();
     let out = forward(child.stdout.take().unwrap(), tx.clone());
     let err = forward(child.stderr.take().unwrap(), tx.clone());
     let ended = Arc::new(AtomicBool::new(false));
-    let running = Running { group: child.id() as i32, ended: ended.clone(), input: child.stdin.take() };
+    let running = Running { group, ended: ended.clone(), input: child.stdin.take() };
     thread::spawn(move || {
         let _ = (out.join(), err.join());
         let ok = child.wait().is_ok_and(|s| s.success());
@@ -84,6 +86,57 @@ fn spawn(cmd: &Cmd, input: Stdio) -> io::Result<(Running, UnboundedReceiver<Even
         let _ = tx.unbounded_send(Event::End(ok));
     });
     Ok((running, rx))
+}
+
+/// The process group a program was started in.
+#[cfg(unix)]
+struct Group(i32);
+
+#[cfg(unix)]
+impl Group {
+    fn new(child: &Child) -> Self {
+        Self(child.id() as i32)
+    }
+
+    fn stop(&self) {
+        // SAFETY: plain system call; the group was created by us in `spawn` and has not been reaped yet
+        unsafe { libc::killpg(self.0, libc::SIGTERM) };
+    }
+}
+
+/// A job object: Windows ends everything in it together, also when this app itself is ended.
+#[cfg(windows)]
+struct Group(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Group {
+    fn new(child: &Child) -> Self {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::JobObjects::*;
+        // SAFETY: plain system calls with a structure of the size given, and the handle of a child we still own
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = size_of_val(&limits) as u32;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size);
+            AssignProcessToJobObject(job, child.as_raw_handle());
+            Self(job)
+        }
+    }
+
+    fn stop(&self) {
+        // SAFETY: our own job object, open until this is dropped
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        // SAFETY: as in `stop`
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
 }
 
 /// Split on newlines and on the carriage returns progress bars use.

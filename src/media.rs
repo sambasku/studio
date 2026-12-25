@@ -1,30 +1,15 @@
-//! Length and preview pictures of media files, made with ffmpeg, and playback with AVAudioPlayer.
+//! Length and preview pictures of media files, made with ffmpeg, and playback of sounds.
 use crate::episode::{Media, VIDEO, has_ext};
+use crate::stream::Stream;
+use crate::system;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::{env, fs};
-use objc2::AnyThread as _;
-use objc2::rc::Retained;
-use objc2_avf_audio::AVAudioPlayer;
-use objc2_foundation::{NSString, NSURL};
-
-/// PATH for the tools: an app opened from Finder only gets /usr/bin and friends.
-pub fn tool_path() -> String {
-    let home = env::var("HOME").unwrap_or_default();
-    let own = env::var("PATH").unwrap_or_default();
-    format!("/opt/homebrew/bin:/usr/local/bin:{home}/.pyenv/shims:{home}/.local/bin:{own}:/usr/bin:/bin:/usr/sbin:/sbin")
-}
-
-fn tool(name: &str) -> Command {
-    let mut c = Command::new("/usr/bin/env");
-    c.arg(name).env("PATH", tool_path()).stdin(Stdio::null());
-    c
-}
+use std::process::Command;
+use std::fs;
 
 /// Seconds, or None when ffprobe cannot read the file.
 pub fn duration(path: &Path) -> Option<f64> {
-    let out = tool("ffprobe")
+    let out = system::program("ffprobe")
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
         .arg(path)
         .output()
@@ -32,11 +17,11 @@ pub fn duration(path: &Path) -> Option<f64> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
-/// A small preview in ~/Library/Caches, made once per version of the file.
+/// A small preview in the cache folder, made once per version of the file.
 pub fn thumbnail(file: &Media) -> Option<PathBuf> {
     let mut h = DefaultHasher::new();
     (&file.path, file.size, file.modified).hash(&mut h);
-    let dir = PathBuf::from(env::var_os("HOME")?).join("Library/Caches/sambasku-studio");
+    let dir = system::cache();
     let out = dir.join(format!("{:016x}.png", h.finish()));
     if out.is_file() {
         return Some(out);
@@ -44,13 +29,19 @@ pub fn thumbnail(file: &Media) -> Option<PathBuf> {
     fs::create_dir_all(&dir).ok()?;
     let tmp = dir.join(format!("{:016x}.tmp.png", h.finish()));
     let make = |seek: &str| {
-        let mut c = tool("ffmpeg");
-        c.args(["-v", "error", "-y"]);
+        let mut c: Command = system::program("ffmpeg");
+        system::quiet(&mut c).args(["-v", "error", "-y", "-threads", "2"]);
         if has_ext(&file.path, &VIDEO) {
             c.args(["-ss", seek]);
         }
         c.arg("-i").arg(&file.path).args(["-frames:v", "1", "-vf", "scale=320:-2"]).arg(&tmp);
-        c.status().is_ok_and(|s| s.success()) && tmp.is_file()
+        let said = c.output();
+        let ok = said.as_ref().is_ok_and(|o| o.status.success()) && tmp.is_file();
+        if !ok {
+            let why = said.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stderr).trim().to_string());
+            log::info!("no preview of {} at {seek} s: {why}", file.path.display());
+        }
+        ok
     };
     // a recording shorter than a second has no frame there
     if !make("1") && !make("0") {
@@ -77,56 +68,132 @@ pub fn size(bytes: u64) -> String {
 pub struct Player {
     pub path: PathBuf,
     pub paused: bool,
-    pub length: f64,
-    sound: Retained<AVAudioPlayer>,
+    sound: Sound,
+}
+
+enum Sound {
+    #[cfg(target_os = "macos")]
+    System(system_sound::Sound),
+    Stream(Stream),
 }
 
 impl Player {
-    /// Open a file, paused at its start. None when macOS cannot play it.
-    pub fn open(path: &Path) -> Option<Self> {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
-        // SAFETY: plain AVFAudio calls on an object only this thread uses
-        let (sound, length) = unsafe {
-            let sound = AVAudioPlayer::initWithContentsOfURL_error(AVAudioPlayer::alloc(), &url).ok()?;
-            sound.prepareToPlay().then(|| (sound.clone(), sound.duration()))?
-        };
-        Some(Self { path: path.into(), paused: true, length, sound })
+    /// Open a file, paused at its start.
+    pub fn open(path: &Path) -> Self {
+        #[cfg(target_os = "macos")]
+        if let Some(s) = system_sound::Sound::open(path).filter(|_| !crate::stream::forced()) {
+            return Self { path: path.into(), paused: true, sound: Sound::System(s) };
+        }
+        Self { path: path.into(), paused: true, sound: Sound::Stream(Stream::open(path, false)) }
+    }
+
+    /// It turned out to be no sound.
+    pub fn broken(&self) -> bool {
+        match &self.sound {
+            #[cfg(target_os = "macos")]
+            Sound::System(_) => false,
+            Sound::Stream(s) => s.broken(),
+        }
     }
 
     pub fn toggle(&mut self) {
         self.paused = !self.paused;
-        // SAFETY: as in `open`
-        unsafe {
-            if self.paused {
-                self.sound.pause();
-            } else {
-                self.sound.play();
-            }
+        match &self.sound {
+            #[cfg(target_os = "macos")]
+            Sound::System(s) => s.play(!self.paused),
+            Sound::Stream(s) if self.paused => s.pause(),
+            Sound::Stream(s) => s.play(),
         }
     }
 
-    pub fn position(&self) -> f64 {
-        // SAFETY: as in `open`
-        unsafe { self.sound.currentTime() }.min(self.length)
+    /// Where it is and how long it is, in seconds. The length can be 0 at first.
+    pub fn time(&self) -> (f64, f64) {
+        match &self.sound {
+            #[cfg(target_os = "macos")]
+            Sound::System(s) => s.time(),
+            Sound::Stream(s) => s.time(),
+        }
     }
 
     /// Jump to a part of the sound, 0 to 1.
     pub fn seek(&mut self, part: f64) {
-        // the very end would count as finished
-        let to = (self.length * part.clamp(0., 1.)).min(self.length - 0.05).max(0.);
-        // SAFETY: as in `open`
-        unsafe { self.sound.setCurrentTime(to) }
+        match &self.sound {
+            #[cfg(target_os = "macos")]
+            Sound::System(s) => s.seek(part),
+            Sound::Stream(s) => {
+                s.seek(part);
+                if !self.paused {
+                    s.play();
+                }
+            }
+        }
     }
 
     pub fn finished(&self) -> bool {
-        // SAFETY: as in `open`
-        !self.paused && !unsafe { self.sound.isPlaying() }
+        !self.paused
+            && match &self.sound {
+                #[cfg(target_os = "macos")]
+                Sound::System(s) => !s.playing(),
+                Sound::Stream(s) => !s.playing(),
+            }
     }
 }
 
-impl Drop for Player {
-    fn drop(&mut self) {
-        // SAFETY: as in `open`
-        unsafe { self.sound.stop() }
+/// What macOS brings along itself.
+#[cfg(target_os = "macos")]
+mod system_sound {
+    use objc2::AnyThread as _;
+    use objc2::rc::Retained;
+    use objc2_avf_audio::AVAudioPlayer;
+    use objc2_foundation::{NSString, NSURL};
+    use std::path::Path;
+
+    pub struct Sound(Retained<AVAudioPlayer>, f64);
+
+    impl Sound {
+        /// None when macOS cannot play it.
+        pub fn open(path: &Path) -> Option<Self> {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+            // SAFETY: plain AVFAudio calls on an object only this thread uses
+            unsafe {
+                let sound = AVAudioPlayer::initWithContentsOfURL_error(AVAudioPlayer::alloc(), &url).ok()?;
+                sound.prepareToPlay().then(|| Self(sound.clone(), sound.duration()))
+            }
+        }
+
+        pub fn play(&self, on: bool) {
+            // SAFETY: as in `open`
+            unsafe {
+                if on {
+                    self.0.play();
+                } else {
+                    self.0.pause();
+                }
+            }
+        }
+
+        pub fn time(&self) -> (f64, f64) {
+            // SAFETY: as in `open`
+            (unsafe { self.0.currentTime() }.min(self.1), self.1)
+        }
+
+        pub fn seek(&self, part: f64) {
+            // the very end would count as finished
+            let to = (self.1 * part.clamp(0., 1.)).min(self.1 - 0.05).max(0.);
+            // SAFETY: as in `open`
+            unsafe { self.0.setCurrentTime(to) }
+        }
+
+        pub fn playing(&self) -> bool {
+            // SAFETY: as in `open`
+            unsafe { self.0.isPlaying() }
+        }
+    }
+
+    impl Drop for Sound {
+        fn drop(&mut self) {
+            // SAFETY: as in `open`
+            unsafe { self.0.stop() }
+        }
     }
 }

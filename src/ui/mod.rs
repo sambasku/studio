@@ -1,6 +1,7 @@
 //! The window: what is selected, what is running, and the actions behind the pages.
 mod agent_page;
 mod assets_page;
+mod library_page;
 mod motion;
 mod overview_page;
 mod production_page;
@@ -11,15 +12,19 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod trouble;
 mod video;
+#[cfg(target_os = "macos")]
+mod video_mac;
 mod widgets;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 use gpui_component::input::{self, Input, InputEvent, InputState};
 use agent_page::{Live, Task};
 use script_page::{Doc, Opened};
+use library_page::Shelf;
 use settings_page::Prefs;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -34,7 +39,8 @@ use studio::pasteboard::{self, Clip};
 use studio::pipeline::{self, State, Step};
 use studio::settings::{self, Settings};
 use studio::text::{fill, tr};
-use studio::{assets, git, history, job, tools};
+use studio::chime::Chime;
+use studio::{assets, git, history, job, library, report, system, tools};
 use motion::*;
 use theme::*;
 use widgets::*;
@@ -42,7 +48,7 @@ use widgets::*;
 actions!(
     studio,
     [
-        Quit, NewEpisode, Find, Save, Previous, Next, ShowOverview, ShowAssets, ShowScript, ShowProduction, ShowAgent,
+        Quit, NewEpisode, Find, Save, Previous, Next, ShowLibrary, ShowOverview, ShowAssets, ShowScript, ShowProduction, ShowAgent,
         Close, OpenSettings, Pull, Push, PreviousFile, NextFile, PlayPause, FullScreen
     ]
 );
@@ -50,6 +56,8 @@ actions!(
 /// height of the log under a page
 const LOG: f32 = 190.;
 const POLL: Duration = Duration::from_millis(1200);
+/// Nobody waits for the sound of work that is over sooner.
+const LONG: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -118,6 +126,8 @@ struct ActiveJob {
 struct Notice {
     text: SharedString,
     bad: bool,
+    /// something failed that is worth a report
+    report: bool,
 }
 
 pub struct Studio {
@@ -134,7 +144,7 @@ pub struct Studio {
     only: Option<Stage>,
     /// the copy button that was just used
     copied: Option<&'static str>,
-    episode_scroll: ScrollHandle,
+    episode_scroll: UniformListScrollHandle,
     search: Entity<InputState>,
     editor: Entity<InputState>,
     doc: Doc,
@@ -144,6 +154,8 @@ pub struct Studio {
     viewer: Option<PathBuf>,
     /// the video the viewer shows
     video: Option<Rc<video::Video>>,
+    /// pictures of videos the window can let go: now, and after the next drawing
+    used: (Vec<Arc<RenderImage>>, video::Used),
     /// the viewer filled the screen, and gives it back when it closes
     full: bool,
     all_audio: bool,
@@ -160,6 +172,8 @@ pub struct Studio {
     agent_program: Option<PathBuf>,
     /// what a production needs on this Mac; empty until it has been checked
     tools: Vec<tools::Check>,
+    /// what all episodes share
+    shelf: Shelf,
     /// by episode
     agents: HashMap<String, Live>,
     /// how many programs of the agent were started
@@ -181,25 +195,30 @@ pub struct Studio {
     log_open: bool,
     notice: Option<Notice>,
     notice_count: usize,
+    /// what the log said last about where the person is
+    moment: [(&'static str, String); 5],
+    /// the sounds a test would have heard
+    played: Vec<Chime>,
     _subs: Vec<Subscription>,
 }
 
 fn bind_keys(cx: &mut App) {
     let here = Some("Studio");
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-n", NewEpisode, None),
-        KeyBinding::new("cmd-f", Find, here),
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-v", input::Paste, here),
-        KeyBinding::new("cmd-1", ShowOverview, None),
-        KeyBinding::new("cmd-2", ShowAssets, None),
-        KeyBinding::new("cmd-3", ShowScript, None),
-        KeyBinding::new("cmd-4", ShowProduction, None),
-        KeyBinding::new("cmd-5", ShowAgent, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-shift-l", Pull, None),
-        KeyBinding::new("cmd-shift-p", Push, None),
+        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-n", NewEpisode, None),
+        KeyBinding::new("secondary-f", Find, here),
+        KeyBinding::new("secondary-s", Save, None),
+        KeyBinding::new("secondary-v", input::Paste, here),
+        KeyBinding::new("secondary-0", ShowLibrary, None),
+        KeyBinding::new("secondary-1", ShowOverview, None),
+        KeyBinding::new("secondary-2", ShowAssets, None),
+        KeyBinding::new("secondary-3", ShowScript, None),
+        KeyBinding::new("secondary-4", ShowProduction, None),
+        KeyBinding::new("secondary-5", ShowAgent, None),
+        KeyBinding::new("secondary-,", OpenSettings, None),
+        KeyBinding::new("secondary-shift-l", Pull, None),
+        KeyBinding::new("secondary-shift-p", Push, None),
         KeyBinding::new("up", Previous, here),
         KeyBinding::new("down", Next, here),
         KeyBinding::new("left", PreviousFile, here),
@@ -211,6 +230,12 @@ fn bind_keys(cx: &mut App) {
 }
 
 pub fn run() {
+    let settings = Settings::usual_file();
+    // a trial run with its own settings keeps its log next to them
+    let own = std::env::var_os("SAMBASKU_SETTINGS").and(settings.parent()).map(|d| d.join("logs"));
+    if let Err(e) = report::start(&own.unwrap_or_else(system::logs)) {
+        eprintln!("no log: {e}");
+    }
     Application::new().with_assets(Icons).run(|cx: &mut App| {
         gpui_component::init(cx);
         theme::setup(cx);
@@ -248,6 +273,8 @@ pub fn run() {
             Menu {
                 name: tr("menu.view").into(),
                 items: vec![
+                    MenuItem::action(tr("library.title"), ShowLibrary),
+                    MenuItem::separator(),
                     MenuItem::action(tr("tab.overview"), ShowOverview),
                     MenuItem::action(tr("tab.assets"), ShowAssets),
                     MenuItem::action(tr("tab.script"), ShowScript),
@@ -263,6 +290,9 @@ pub fn run() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1080.), px(720.)), cx))),
             window_min_size: Some(size(px(860.), px(520.))),
+            // Windows and Linux get our own bar, see `title_bar`
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("com.sambasku.studio".into()),
             titlebar: Some(TitlebarOptions {
                 title: Some("SambasKu Studio".into()),
                 appears_transparent: true,
@@ -270,7 +300,8 @@ pub fn run() {
             }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, |window, cx| {
+            report::window_open();
             let mut settings = Settings::load(Settings::usual_file());
             if settings.content.is_none() && settings.root().is_none() {
                 settings.content = settings::nearby();
@@ -278,14 +309,21 @@ pub fn run() {
             }
             let view = cx.new(|cx| Studio::new(settings.root(), settings, window, cx));
             let args: Vec<String> = std::env::args().skip(1).collect();
-            view.update(cx, |s, cx| s.open_at(&args, window, cx));
+            view.update(cx, |s, cx| {
+                s.watch_stalls(cx);
+                s.open_at(&args, window, cx);
+                s.first_look(cx);
+            });
             let weak = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 weak.update(cx, |s, cx| s.save(window, cx)).unwrap_or(true)
             });
             cx.new(|cx| Root::new(view, window, cx))
-        })
-        .expect("a window");
+        });
+        if let Err(e) = opened {
+            report::give_up(&format!("{e:#}"));
+            return cx.quit();
+        }
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -316,6 +354,7 @@ impl Studio {
             cx.on_app_quit(|s, _| {
                 (s.job, s.player, s.video) = (None, None, None);
                 s.agents.clear();
+                log::info!("closed");
                 async {}
             }),
         ];
@@ -333,7 +372,7 @@ impl Studio {
             portrait: logo_portrait(),
             only: None,
             copied: None,
-            episode_scroll: ScrollHandle::new(),
+            episode_scroll: UniformListScrollHandle::new(),
             search,
             editor,
             doc: Doc::Eleven,
@@ -342,6 +381,7 @@ impl Studio {
             create: None,
             viewer: None,
             video: None,
+            used: Default::default(),
             full: false,
             all_audio: false,
             open_needs: HashSet::new(),
@@ -353,6 +393,7 @@ impl Studio {
             send: None,
             prefs: None,
             tools: vec![],
+            shelf: Shelf::default(),
             agents: HashMap::new(),
             turns: 0,
             composer,
@@ -370,6 +411,8 @@ impl Studio {
             log_open: false,
             notice: None,
             notice_count: 0,
+            moment: Default::default(),
+            played: vec![],
             _subs: subs,
         };
         s.listen_composer(window, cx);
@@ -382,6 +425,7 @@ impl Studio {
     fn open_root(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let all = root.as_deref().map(episode::load_all).unwrap_or_default();
         self.root = root;
+        self.shelf = Shelf::default();
         self.agents.clear();
         self.load_agents();
         self.episodes.clear();
@@ -426,14 +470,21 @@ impl Studio {
             return;
         }
         cx.spawn(async move |this, cx| {
+            let mut pause = SPIN;
             loop {
-                cx.background_executor().timer(SPIN).await;
+                cx.background_executor().timer(pause).await;
                 let on = this.update(cx, |s, cx| {
+                    if s.player.as_ref().is_some_and(Player::broken) {
+                        s.player = None;
+                        s.fail(tr("audio.cannot_play").into(), "", cx);
+                    }
                     if s.player.as_ref().is_some_and(Player::finished) {
                         s.player = None;
                     }
+                    let pictures = s.video.as_ref().is_some_and(|v| v.needs_drawing());
+                    pause = if pictures { video::PICTURE } else { SPIN };
                     let sound = s.player.as_ref().is_some_and(|p| !p.paused);
-                    let video = s.video.as_ref().is_some_and(|v| v.playing());
+                    let video = pictures || s.video.as_ref().is_some_and(|v| v.playing());
                     let clone = s.prefs.as_ref().is_some_and(Prefs::cloning);
                     s.drawing = sound || video || clone || s.job.is_some() || s.syncing.is_some() || s.agent_busy();
                     cx.notify();
@@ -456,6 +507,12 @@ impl Studio {
                 "script" => self.tab = Tab::Script,
                 "production" => self.tab = Tab::Production,
                 "agent" => self.tab = Tab::Agent,
+                "library" => self.open_library(window, cx),
+                "settings" => self.open_settings(window, cx),
+                file if self.current().is_some_and(|e| e.screens.iter().any(|f| f.name == file)) => {
+                    let path = self.current().and_then(|e| e.screens.iter().find(|f| f.name == file)).map(|f| f.path.clone());
+                    path.into_iter().for_each(|p| self.show_file(p, cx));
+                }
                 name => {
                     let hit = |e: &&Episode| e.id == name || name.parse() == Ok(e.number);
                     if let Some(id) = self.episodes.iter().find(hit).map(|e| e.id.clone()) {
@@ -466,7 +523,7 @@ impl Studio {
         }
     }
 
-    /// Agents and Finder change the same folders, so the disk is read again all the time.
+    /// Agents and other programs change the same folders, so the disk is read again all the time.
     fn watch(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let (mut looked, mut fetched) = (Instant::now(), Instant::now());
@@ -474,13 +531,15 @@ impl Studio {
                 cx.background_executor().timer(POLL).await;
                 let Ok(root) = this.read_with(cx, |s, _| s.root.clone()) else { break };
                 let Some(root) = root else { continue };
-                let asked = root.clone();
+                let (asked, began) = (root.clone(), Instant::now());
                 let all = cx.background_executor().spawn(async move { episode::load_all(&root) }).await;
                 let alive = this.update_in(cx, |s, window, cx| {
                     if s.root.as_ref() != Some(&asked) {
                         return;
                     }
                     s.take(all, window, cx);
+                    s.hear_agents(began);
+                    s.look_at_library(cx);
                     s.inspect_media(cx);
                     s.follow_disk(window, cx);
                     if looked.elapsed() > sync::LOOK {
@@ -564,6 +623,8 @@ impl Studio {
             return false;
         }
         self.selected = Some(id);
+        let hint = if self.in_library() { tr("library.message").into() } else { fill("agent.message", &[("agent", self.settings.agent.name)]) };
+        self.composer.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
         (self.rename, self.all_audio) = (None, false);
         self.close_dialogs();
         self.open_needs.clear();
@@ -585,7 +646,7 @@ impl Studio {
         let to = now.map_or(0, |i| i.saturating_add_signed(by).min(ids.len().saturating_sub(1)));
         if let Some(id) = ids.get(to) {
             self.select(id.clone(), window, cx);
-            self.episode_scroll.scroll_to_item(to);
+            self.episode_scroll.scroll_to_item(to, ScrollStrategy::Center);
         }
     }
 
@@ -623,12 +684,25 @@ impl Studio {
         .detach();
     }
 
-    fn tell(&mut self, text: String, bad: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.notice = Some(Notice { text: text.into(), bad });
+    fn tell(&mut self, text: String, bad: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if bad {
+            log::info!("said: {text}");
+        }
+        self.notice(Notice { text: text.into(), bad, report: false }, cx);
+    }
+
+    /// Something went wrong that should not. `trace` is the last a program said about it.
+    fn fail(&mut self, text: String, trace: &str, cx: &mut Context<Self>) {
+        report::problem(&text, trace);
+        self.notice(Notice { text: text.into(), bad: true, report: true }, cx);
+    }
+
+    fn notice(&mut self, n: Notice, cx: &mut Context<Self>) {
+        let time = Duration::from_secs(if n.bad { 14 } else { 5 });
+        self.notice = Some(n);
         self.notice_count += 1;
         let mine = self.notice_count;
-        let time = Duration::from_secs(if bad { 14 } else { 5 });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(time).await;
             let _ = this.update(cx, |s, cx| {
                 if s.notice_count == mine {
@@ -639,6 +713,15 @@ impl Studio {
         })
         .detach();
         cx.notify();
+    }
+
+    /// A sound for work that took a while.
+    fn chime(&mut self, sound: Chime) {
+        if cfg!(test) {
+            self.played.push(sound);
+        } else if self.settings.sounds {
+            sound.play();
+        }
     }
 
     /// Copy, and let the button itself say so for a moment.
@@ -727,7 +810,7 @@ impl Studio {
                         }
                     }
                 }
-                Err(e) => s.tell(fill("paste.failed", &[("why", &assets::reason(&e))]), true, window, cx),
+                Err(e) => s.fail(fill("paste.failed", &[("why", &assets::reason(&e))]), "", cx),
             })
         })
         .detach();
@@ -803,19 +886,18 @@ impl Studio {
         let Some(ep) = self.current() else { return };
         match assets::use_audio(ep, audio) {
             Ok(()) => self.tell(fill("import.in_use", &[("name", &audio.file.name)]), false, window, cx),
-            Err(e) => self.tell(fill("audio.move_failed", &[("why", &assets::reason(&e))]), true, window, cx),
+            Err(e) => self.fail(fill("audio.move_failed", &[("why", &assets::reason(&e))]), "", cx),
         }
         self.reload(cx);
     }
 
     /// Play, pause, or go on; another sound that plays stops.
-    fn toggle_play(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_play(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.player.as_ref().is_none_or(|p| p.path != path) {
-            self.player = Player::open(path);
+            self.player = Some(Player::open(path));
         }
-        match &mut self.player {
-            Some(p) => p.toggle(),
-            None => self.tell(tr("audio.cannot_play").into(), true, window, cx),
+        if let Some(p) = &mut self.player {
+            p.toggle();
         }
         self.keep_drawing(cx);
         cx.notify();
@@ -841,6 +923,7 @@ impl Studio {
             (None, Some(p)) => p.seek(part),
             _ => {}
         }
+        self.keep_drawing(cx);
         cx.notify();
     }
 
@@ -867,7 +950,7 @@ impl Studio {
         if episode::has_ext(&path, &episode::VIDEO) {
             self.player = None;
             // tests have no real window to lay a view over
-            self.video = if cfg!(test) { None } else { video::Video::open(&path).map(Rc::new) };
+            self.video = (!cfg!(test)).then(|| Rc::new(video::Video::open(&path, &self.used.1)));
             self.keep_drawing(cx);
         }
         self.viewer = Some(path);
@@ -887,7 +970,7 @@ impl Studio {
                 }
                 self.tell(fill("trash.done", &[("name", &name)]), false, window, cx)
             }
-            Err(e) => self.tell(fill("trash.failed", &[("name", &name), ("why", &e.to_string())]), true, window, cx),
+            Err(e) => self.fail(fill("trash.failed", &[("name", &name), ("why", &e.to_string())]), "", cx),
         }
         self.reload(cx);
     }
@@ -943,7 +1026,7 @@ impl Studio {
         match episode::set_published(&dir, to) {
             Ok(()) => self.tell(tr(if to { "published.on" } else { "published.off" }).into(), false, window, cx),
             Err(e) => {
-                self.tell(fill("save.failed", &[("name", "metadata.json"), ("why", &assets::reason(&e))]), true, window, cx)
+                self.fail(fill("save.failed", &[("name", "metadata.json"), ("why", &assets::reason(&e))]), "", cx)
             }
         }
         self.reload(cx);
@@ -982,7 +1065,7 @@ impl Studio {
         self.only = None;
         self.search.update(cx, |i, cx| i.set_value("", window, cx));
         self.select(id, window, cx);
-        self.episode_scroll.scroll_to_item(0);
+        self.episode_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.focus.focus(window);
         self.ask_agent(&clue, studio::agent::new_prompt(number, &clue), window, cx);
     }
@@ -1033,7 +1116,7 @@ impl Studio {
             && self.job.is_none()
             && let Err(e) = pipeline::clear_scenes(ep)
         {
-            return self.tell(fill("job.not_cleared", &[("why", &e.to_string())]), true, window, cx);
+            return self.fail(fill("job.not_cleared", &[("why", &e.to_string())]), "", cx);
         }
         self.run_steps(vec![step], window, cx);
     }
@@ -1080,7 +1163,7 @@ impl Studio {
                 State::Done if !always => self.push_log(fill("job.skipped", &[("step", step.title())])),
                 State::Stale(_) if step == Step::Render => match pipeline::clear_scenes(&ep) {
                     Ok(()) => break step,
-                    Err(e) => return self.tell(fill("job.not_cleared", &[("why", &e.to_string())]), true, window, cx),
+                    Err(e) => return self.fail(fill("job.not_cleared", &[("why", &e.to_string())]), "", cx),
                 },
                 _ => break step,
             }
@@ -1088,13 +1171,14 @@ impl Studio {
         let Some(root) = self.root.clone() else { return };
         let started = step.command(&root, &ep).and_then(|c| {
             self.push_log(format!("{}: {}", step.title(), c.args.join(" ")));
+            log::info!("{id}: {} starts: {} {}", step.title(), c.program.display(), c.args.join(" "));
             job::start(&c).map_err(|e| e.to_string())
         });
         let (run, mut events) = match started {
             Ok(r) => r,
             Err(e) => {
                 self.log_title = fill("job.not_started", &[("step", step.title()), ("why", &e)]);
-                return self.tell(self.log_title.clone(), true, window, cx);
+                return self.fail(self.log_title.clone(), "", cx);
             }
         };
         self.results.remove(&(id.clone(), step));
@@ -1134,6 +1218,7 @@ impl Studio {
         let qa_fail = qa && self.log[j.first_line..].iter().any(|l| l.trim_start().starts_with("FAIL"));
         let ok = exit_ok && !qa_fail && !j.stopped;
         let took = media::clock(j.started.elapsed().as_secs_f64());
+        log::info!("{}: {} ended after {took}, {}", j.ep, j.step.title(), if ok { "good" } else { "not good" });
         self.reload(cx);
         self.follow_disk(window, cx);
         if j.stopped {
@@ -1146,7 +1231,18 @@ impl Studio {
         }
         let name = if ok { "job.done" } else if qa_fail { "job.qa_failed" } else { "job.failed" };
         self.log_title = fill(name, &[("step", j.step.title()), ("time", &took)]);
-        self.tell(self.log_title.clone(), !ok, window, cx);
+        if ok {
+            if let Some(sound) = j.step.sound() {
+                self.chime(sound);
+            }
+            return self.tell(self.log_title.clone(), false, window, cx);
+        }
+        if j.started.elapsed() > LONG {
+            self.chime(Chime::Failed);
+        }
+        let said = &self.log[j.first_line..];
+        let end = said[said.len().saturating_sub(40)..].join("\n");
+        self.fail(self.log_title.clone(), &end, cx);
     }
 
     fn stop_job(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -1267,6 +1363,16 @@ impl Studio {
                 .line_height(px(16.))
                 .child(if n.bad { pop("alert", 14., RED) } else { pop("check", 14., GREEN) })
                 .child(div().min_w_0().child(n.text.clone()))
+                .when(n.report, |d| {
+                    d.child(
+                        button("notice-report", tr("report.send"), Some("mail"), Look::Plain).ml(px(4.)).tip(tr("report.send.tip")).click(
+                            cx.listener(|s, _, window, cx| {
+                                cx.stop_propagation();
+                                s.send_report(window, cx)
+                            }),
+                        ),
+                    )
+                })
                 .click(cx.listener(|s, _, _, cx| {
                     s.notice = None;
                     cx.notify();
@@ -1287,8 +1393,18 @@ impl Studio {
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(pop("tray", 14., INK))
-            .child(tr("import.drop_here"));
+            .child(tr(if self.in_library() { "library.drop_here" } else { "import.drop_here" }));
         self.above_footer().child(rise(hint, "drop-in", 10.))
+    }
+
+    /// The bar with the buttons of the window; macOS has its own.
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let close = cx.listener(|s, _: &ClickEvent, window, cx| {
+            if s.save(window, cx) {
+                window.remove_window()
+            }
+        });
+        TitleBar::new().on_close_window(close).child(note("SambasKu Studio"))
     }
 
     fn above_footer(&self) -> Div {
@@ -1299,16 +1415,22 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for picture in std::mem::take(&mut self.used.0) {
+            let _ = window.drop_image(picture);
+        }
+        self.used.0 = self.used.1.take();
+        self.note_moment();
         let ep = self.current().cloned();
         let page = ep.as_ref().map(|ep| match self.tab {
             // there is nothing else to see before the folder exists
-            _ if ep.is_draft() => self.agent_page(ep, window, cx),
+            _ if ep.is_draft() => self.agent_page(ep, cx),
             Tab::Overview => self.overview_page(ep, cx),
-            Tab::Agent => self.agent_page(ep, window, cx),
+            Tab::Agent => self.agent_page(ep, cx),
             Tab::Assets => self.assets_page(ep, cx),
             Tab::Script => self.script_page(ep, cx),
             Tab::Production => self.production_page(ep, cx),
         });
+        let page = if self.in_library() { Some(self.library_page(window, cx)) } else { page };
         let viewer = self.viewer.clone().zip(ep.as_ref()).map(|(p, ep)| fade(self.viewer(ep, &p, window.is_fullscreen(), cx), "viewer-in"));
         let first = self.root.is_none();
         let dialog = if let Some(c) = &self.create {
@@ -1322,14 +1444,19 @@ impl Render for Studio {
             .key_context("Studio")
             .track_focus(&self.focus)
             .size_full()
-            .relative()
             .flex()
+            .flex_col()
             .bg(rgb(BACK))
             .text_color(rgb(TEXT))
-            .font_family(".SystemUIFont")
+            .font_family(letters())
             // files and images are taken before a focused text field sees the paste
             .capture_action(cx.listener(|s, _: &input::Paste, window, cx| {
-                if !s.dialog_open() && s.current().is_some() && s.paste(None, window, cx) {
+                let taken = match s.dialog_open() {
+                    true => false,
+                    false if s.in_library() => pasteboard::read().map(|c| s.give(c, cx)).is_some(),
+                    false => s.current().is_some() && s.paste(None, window, cx),
+                };
+                if taken {
                     cx.stop_propagation();
                 }
             }))
@@ -1350,7 +1477,7 @@ impl Render for Studio {
             // these two are also letters: a text field gets them when nothing here wants them
             .on_action(cx.listener(|s, _: &PlayPause, window, cx| match (&s.video, &s.player) {
                 (Some(_), _) => s.toggle_video(cx),
-                (None, Some(p)) if s.focus.is_focused(window) => s.toggle_play(&p.path.clone(), window, cx),
+                (None, Some(p)) if s.focus.is_focused(window) => s.toggle_play(&p.path.clone(), cx),
                 _ => cx.propagate(),
             }))
             .on_action(cx.listener(|s, _: &FullScreen, window, cx| {
@@ -1359,12 +1486,15 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &OpenSettings, window, cx| s.open_settings(window, cx)))
             .on_action(cx.listener(|s, _: &Pull, window, cx| s.pull(window, cx)))
             .on_action(cx.listener(|s, _: &Push, window, cx| s.open_send(window, cx)))
+            .on_action(cx.listener(|s, _: &ShowLibrary, window, cx| s.open_library(window, cx)))
             .on_action(cx.listener(|s, _: &ShowOverview, _, cx| s.show(Tab::Overview, cx)))
             .on_action(cx.listener(|s, _: &ShowAgent, _, cx| s.show(Tab::Agent, cx)))
             .on_action(cx.listener(|s, _: &ShowAssets, _, cx| s.show(Tab::Assets, cx)))
             .on_action(cx.listener(|s, _: &ShowScript, _, cx| s.show(Tab::Script, cx)))
             .on_action(cx.listener(|s, _: &ShowProduction, _, cx| s.show(Tab::Production, cx)))
             .on_action(cx.listener(|s, _: &Close, window, cx| s.close_overlay(window, cx)))
+            .when(!system::MAC && !window.is_fullscreen(), |d| d.child(self.title_bar(cx)))
+            .child(div().flex_1().min_h_0().relative().flex()
             .when(first, |d| d.child(self.welcome(cx)))
             .when(!first, |d| d.child(self.sidebar(cx)))
             .when(!first, |d| d.child(
@@ -1380,7 +1510,8 @@ impl Render for Studio {
                     .border_color(rgba(0x00000000))
                     .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(YELLOW)))
                     .on_drop(cx.listener(|s, files: &ExternalPaths, window, cx| {
-                        s.import(files.paths().to_vec(), None, window, cx)
+                        let files = files.paths().to_vec();
+                        if s.in_library() { s.give(Clip::Files(files), cx) } else { s.import(files, None, window, cx) }
                     }))
                     .children(ep.as_ref().map(|ep| self.header(ep, cx)))
                     .child(div().flex_1().min_h_0().children(page))
@@ -1392,6 +1523,6 @@ impl Render for Studio {
                     }),
             ))
             .children(viewer)
-            .children(dialog)
+            .children(dialog))
     }
 }

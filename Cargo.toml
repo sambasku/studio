@@ -1,6 +1,6 @@
 [package]
 name = "sambasku-studio"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Desktop app to manage SambasKu episodes: audio, images, scripts and production"
 publish = false
@@ -10,12 +10,44 @@ name = "studio"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+cpal = "0.18"
 futures = "0.3"
 # gpui 0.3 needs a Rust newer than 1.99, and gpui-component 0.5.1 is the last release on gpui 0.2.
-# runtime_shaders compiles the shaders when the app opens, so the Metal Toolchain is not needed.
-gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# runtime_shaders compiles the shaders when the app opens, so the Metal Toolchain is not needed; windows-manifest
+# does nothing on the other systems.
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "windows-manifest"] }
 gpui-component = "0.5.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+log = { version = "0.4", features = ["std"] }
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+smallvec = "1"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+arboard = "3.7"
+trash = "5.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSView", "objc2-quartz-core"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerLayer", "objc2-core-media", "objc2-quartz-core"] }
@@ -24,11 +56,9 @@ objc2-core-media = { version = "0.3", default-features = false, features = ["std
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSObject", "NSEnumerator"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
 raw-window-handle = "0.6"
-serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
-smallvec = "1"
 tempfile = "3"
 
 [profile.dev]
@@ -39,4 +69,5 @@ debug = false
 opt-level = 2
 
 [profile.release]
-strip = true
+# the names of functions stay, or the trace of a crash says nothing
+strip = "debuginfo"

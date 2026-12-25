@@ -63,8 +63,9 @@ impl Studio {
         }
         let work = cx.background_executor().spawn(async move { git::fetch(&root) });
         cx.spawn(async move |this, cx| {
-            if work.await.is_ok() {
-                let _ = this.update(cx, |s, cx| s.look_at_git(cx));
+            match work.await {
+                Ok(_) => drop(this.update(cx, |s, cx| s.look_at_git(cx))),
+                Err(why) => log::info!("nothing from GitHub: {why}"),
             }
         })
         .detach();
@@ -96,7 +97,7 @@ impl Studio {
                 s.load_history(cx);
                 match done {
                     Ok(text) => s.tell(text, false, window, cx),
-                    Err(why) => s.tell(why, true, window, cx),
+                    Err(why) => s.fail(why, "", cx),
                 }
             })
         })
@@ -222,7 +223,7 @@ impl Studio {
                     .click_if(idle, cx.listener(|s, _, window, cx| s.open_send(window, cx))),
             )
             .child(
-                icon_button("settings", "gear", tr(if short { "settings.open.missing" } else { "settings.open" }))
+                icon_button("settings", "cog", tr(if short { "settings.open.missing" } else { "settings.open" }))
                     .relative()
                     .when(short, |d| d.child(div().absolute().top(px(2.)).right(px(1.)).size(px(6.)).rounded_full().bg(rgb(ORANGE))))
                     .click(cx.listener(|s, _, window, cx| s.open_settings(window, cx))),
@@ -273,7 +274,7 @@ impl Studio {
                 )
                 // exactly what becomes public
                 .when(on, |d| {
-                    d.child(div().pl(px(23.)).pb(px(5.)).font_family(CODE).text_size(px(10.5)).line_height(px(15.)).text_color(rgb(DIM)).children(files))
+                    d.child(div().pl(px(23.)).pb(px(5.)).font_family(code()).text_size(px(10.5)).line_height(px(15.)).text_color(rgb(DIM)).children(files))
                 })
         });
         let rows: Vec<_> = rows.collect();

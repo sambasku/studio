@@ -1,4 +1,6 @@
 //! Pull, push and history against a real git, with a bare repository in a temporary folder standing in for GitHub.
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,14 +22,14 @@ fn write(dir: &Path, path: &str, body: &str) {
 
 struct Pair {
     _dir: tempfile::TempDir,
-    /// this Mac, and somebody else's
+    /// this computer, and somebody else's
     here: PathBuf,
     there: PathBuf,
 }
 
 fn pair() -> Pair {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = common::real(dir.path());
     let hub = root.join("hub/content.git");
     fs::create_dir_all(&hub).unwrap();
     run(&hub, &["init", "--quiet", "--bare", "--initial-branch=main"]);

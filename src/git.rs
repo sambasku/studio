@@ -50,8 +50,8 @@ pub fn is_repo(root: &Path) -> bool {
 }
 
 fn command(root: &Path) -> Command {
-    let mut c = Command::new("/usr/bin/env");
-    c.arg("git").arg("-C").arg(root).stdin(Stdio::null()).env("PATH", crate::media::tool_path());
+    let mut c = crate::system::program("git");
+    c.arg("-C").arg(root);
     for (name, value) in ENV {
         c.env(name, value);
     }
@@ -280,6 +280,7 @@ pub fn clone(url: &str, parent: &Path) -> Result<(Cmd, PathBuf), String> {
     if name.is_empty() || to.exists() {
         return Err(fill("git.folder_taken", &[("folder", &to.to_string_lossy())]));
     }
-    let args = ["git", "clone", "--progress", "--", url, &name].map(String::from).to_vec();
-    Ok((Cmd { program: "/usr/bin/env".into(), args, cwd: parent.into() }, to))
+    // the engine compares and rewrites lines, so they end the same on every system
+    let args = ["clone", "--config", "core.autocrlf=false", "--progress", "--", url, &name].map(String::from).to_vec();
+    Ok((Cmd { program: "git".into(), args, cwd: parent.into() }, to))
 }

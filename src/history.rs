@@ -3,7 +3,6 @@
 use crate::text::fill;
 use chrono::NaiveDate;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -109,13 +108,11 @@ fn point(body: &str) -> Point {
 }
 
 fn commits(root: &Path, episode: &str) -> Vec<Entry> {
-    let out = Command::new("/usr/bin/env")
-        .args(["git", "-C"])
+    let out = crate::system::program("git")
+        .arg("-C")
         .arg(root)
         .args(["log", "-n", "60", "--no-renames", "--name-only", "--format=%x1e%h%x1f%an%x1f%as%x1f%s%x1f%b%x1f", "--"])
         .arg(format!("videos/{episode}"))
-        .env("PATH", crate::media::tool_path())
-        .stdin(Stdio::null())
         .output();
     let Ok(out) = out else { return vec![] };
     String::from_utf8_lossy(&out.stdout).split('\x1e').filter_map(|c| commit(c, episode)).collect()

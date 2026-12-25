@@ -6,19 +6,18 @@ use std::{env, fs, io};
 
 pub struct Settings {
     file: PathBuf,
-    /// the content repository on this Mac
+    /// the content repository on this computer
     pub content: Option<PathBuf>,
     pub agent: &'static Agent,
     pub mode: Mode,
+    /// a sound when long work is done
+    pub sounds: bool,
 }
 
 impl Settings {
-    /// $SAMBASKU_SETTINGS, else the usual place in ~/Library.
+    /// $SAMBASKU_SETTINGS, else the usual place of this system.
     pub fn usual_file() -> PathBuf {
-        env::var_os("SAMBASKU_SETTINGS").map(PathBuf::from).unwrap_or_else(|| {
-            let home = env::var_os("HOME").unwrap_or_default();
-            PathBuf::from(home).join("Library/Application Support/SambasKu Studio/settings.json")
-        })
+        env::var_os("SAMBASKU_SETTINGS").map(PathBuf::from).unwrap_or_else(|| crate::system::data().join("settings.json"))
     }
 
     /// A missing or broken file gives the defaults, so the app always opens.
@@ -29,6 +28,7 @@ impl Settings {
             content: read["content"].as_str().map(PathBuf::from),
             agent: agent::by_id(read["agent"].as_str().unwrap_or_default()),
             mode: Mode::from_id(read["mode"].as_str().unwrap_or_default()),
+            sounds: read["sounds"].as_bool().unwrap_or(true),
         }
     }
 
@@ -38,7 +38,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let body = json!({ "content": self.content, "agent": self.agent.id, "mode": self.mode.id() });
+        let body = json!({ "content": self.content, "agent": self.agent.id, "mode": self.mode.id(), "sounds": self.sounds });
         fs::create_dir_all(self.home())?;
         crate::write_atomic(&self.file, (serde_json::to_string_pretty(&body)? + "\n").as_bytes())
     }

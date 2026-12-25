@@ -1,6 +1,8 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use studio::episode::{self, Episode, Place, Stage};
 use studio::pipeline::{self, State, Step};
 use studio::text::tr;
@@ -134,7 +136,7 @@ fn a_pasted_tiff_becomes_a_png() {
     let dir = new_episode(t.path(), "27_acara");
     let logo = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/logo_portrait.png");
     let tiff = t.path().join("x.tiff");
-    let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "tiff"]).arg(logo).arg("--out").arg(&tiff).output();
+    let made = studio::system::program("ffmpeg").args(["-v", "error", "-i"]).arg(logo).arg(&tiff).output();
     assert!(made.unwrap().status.success());
     let out = assets::paste(&dir, &fs::read(&tiff).unwrap(), "tiff", Some("form_acara")).unwrap();
     assert_eq!(out, dir.join("input/form_acara.png"));
@@ -230,8 +232,10 @@ fn a_new_version_never_overwrites_the_last_one() {
 #[test]
 fn a_job_reports_its_lines_and_stops_with_its_children() {
     use futures::{StreamExt, executor::block_on};
-    let sh = |script: &str| job::Cmd { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: "/".into() };
-    let (run, rx) = job::start(&sh("echo satu; printf 'a\\rb\\n' >&2; exit 3")).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let program = common::stand_in(&t.path().join("other"));
+    let to = |what: &str| job::Cmd { program: program.clone(), args: vec![what.into()], cwd: t.path().into() };
+    let (run, rx) = job::start(&to("talk")).unwrap();
     let mut lines = vec![];
     let mut ok = None;
     for e in block_on(rx.collect::<Vec<_>>()) {
@@ -244,9 +248,9 @@ fn a_job_reports_its_lines_and_stops_with_its_children() {
     assert_eq!((lines, ok), (vec!["a".to_string(), "b".into(), "satu".into()], Some(false)));
     run.stop();
 
-    let start = std::time::Instant::now();
-    let (run, rx) = job::start(&sh("sleep 30 & sleep 30; wait")).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    let (run, rx) = job::start(&to("family")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
     drop(run);
     block_on(rx.collect::<Vec<_>>());
     assert!(start.elapsed() < Duration::from_secs(5), "a child kept the job open");
@@ -357,27 +361,28 @@ fn settings_survive_a_restart_and_a_broken_file() {
 fn the_player_knows_where_it_is() {
     let t = tempfile::tempdir().unwrap();
     let file = t.path().join("sunyi.wav");
-    let (rate, seconds) = (8000u32, 4u32);
-    let data = rate * seconds;
-    let mut wav = b"RIFF".to_vec();
-    wav.extend((36 + data).to_le_bytes());
-    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    wav.extend(rate.to_le_bytes());
-    wav.extend(rate.to_le_bytes());
-    wav.extend(b"\x01\0\x08\0data");
-    wav.extend(data.to_le_bytes());
-    wav.resize(wav.len() + data as usize, 128);
-    fs::write(&file, wav).unwrap();
+    fs::write(&file, common::silence(4)).unwrap();
 
-    let mut p = studio::media::Player::open(&file).unwrap();
-    assert!((p.length - 4.).abs() < 0.01);
+    let mut p = studio::media::Player::open(&file);
+    // where ffmpeg reads the length, that takes a moment
+    let known = Instant::now();
+    while p.time().1 == 0. && known.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!((p.time().1 - 4.).abs() < 0.01 && !p.broken());
     p.seek(0.5);
-    assert!((p.position() - 2.).abs() < 0.05, "{}", p.position());
+    assert!((p.time().0 - 2.).abs() < 0.05, "{}", p.time().0);
     assert!(p.paused && !p.finished(), "it waits until it is played");
     p.seek(9.);
-    assert!(p.position() < 4.);
+    assert!(p.time().0 < 4.);
+
     fs::write(&file, "bukan suara").unwrap();
-    assert!(studio::media::Player::open(&file).is_none());
+    let p = studio::media::Player::open(&file);
+    let known = Instant::now();
+    while !p.broken() && known.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(p.broken());
 }
 
 /// Every text the code asks for exists, and nothing in the file is left over.
@@ -427,16 +432,47 @@ fn the_production_requirements_say_what_is_missing() {
         ("asset_library/backsound/a.mp3", ""),
         ("engine/geo/kabupaten_kalbar.geojson", "{}"),
         ("engine/geo/kecamatan_sambas.geojson", "{}"),
-        // a Python without one of the packages, as `find_spec` would report it
-        (".venv-video/bin/python", "#!/bin/sh\n[ \"$1\" = -c ] && echo skia || echo Python 3.9.6\n"),
     ] {
         let to = t.path().join(path);
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::write(&to, body).unwrap();
-        fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
+    // a Python without one of the packages, as `find_spec` would report it
+    common::stand_in(&studio::system::venv_python(&t.path().join(".venv-video")));
     let all = tools::check(t.path(), agent);
     assert_eq!(find(&all, tr("setup.python")).detail, "skia missing");
     assert!(find(&all, tr("setup.music")).ok && find(&all, tr("setup.map")).ok);
     assert!(find(&all, tr("setup.music")).fix.is_none());
+}
+
+#[test]
+fn the_library_knows_guides_characters_and_songs() {
+    use studio::library;
+    let t = tempfile::tempdir().unwrap();
+    for (path, body) in [
+        ("SKILL.md", "---\nname: x\n---\n# Panduan\nisi\n"),
+        ("skill/audio.md", "# Suara dan musik\n"),
+        ("asset_library/sprites/cut_sheet.py", ""),
+        ("asset_library/sprites/gufron/head/head_calm.png", ""),
+        ("asset_library/sprites/gufron/head/head_smile.png", ""),
+        ("asset_library/backsound/kapal_belon.mp3", "x"),
+        ("asset_library/backsound/catalog.json", "{\"kapal_belon.mp3\": {\"status\": \"izin\"}}"),
+    ] {
+        let to = t.path().join(path);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(to, body).unwrap();
+    }
+    let l = library::load(t.path());
+    let guides: Vec<_> = l.guides.iter().map(|g| (g.name.as_str(), g.title.as_str())).collect();
+    assert_eq!(guides, [("SKILL.md", "Panduan"), ("skill/audio.md", "Suara dan musik")]);
+    assert_eq!(library::text(&l.guides[0].path), "# Panduan\nisi\n");
+    assert_eq!(l.characters.len(), 1);
+    assert!(l.characters[0].name == "Gufron" && l.characters[0].picture.as_ref().unwrap().ends_with("head_smile.png"));
+    assert_eq!((l.songs[0].title.as_str(), l.songs[0].status.as_str()), ("Kapal belon", "izin"));
+
+    let file = drop_file(t.path(), "lagu baru.mp3", "suara");
+    let given = library::give(t.path(), &[file.clone(), file.clone()]).unwrap();
+    assert!(file.exists() && given.len() == 2 && given[0] != given[1], "copies, and none over another");
+    assert!(given[0].starts_with(t.path().join("work/inbox")));
+    assert_eq!(fs::read_to_string(t.path().join("work/inbox/.gitignore")).unwrap(), "*\n");
 }

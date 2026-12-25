@@ -3,11 +3,10 @@
 use crate::episode::{AUDIO, Audio, Episode, IMAGE, Place, VIDEO, extension, has_ext};
 use crate::text::{count, fill, tr};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 use std::{fs, io};
 
-/// Formats sips turns into something the engine reads.
+/// Formats that are turned into something the engine reads.
 const CONVERT: [&str; 7] = ["heic", "heif", "avif", "tiff", "tif", "gif", "bmp"];
 
 #[derive(Debug, Default, PartialEq)]
@@ -99,7 +98,8 @@ pub fn reason(e: &io::Error) -> String {
     }
 }
 
-fn take(src: &Path, target: &Path, stem: Option<&str>) -> io::Result<PathBuf> {
+/// Copy a file into `target`, turned into a format the engine reads when it must be.
+pub(crate) fn take(src: &Path, target: &Path, stem: Option<&str>) -> io::Result<PathBuf> {
     fs::create_dir_all(target)?;
     let ext = extension(src);
     let new_ext = match ext.as_str() {
@@ -135,11 +135,20 @@ pub fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 fn convert(src: &Path, to: &Path, ext: &str) -> io::Result<()> {
-    let format = if ext == "jpg" { "jpeg" } else { ext };
-    let out = Command::new("/usr/bin/sips").args(["-s", "format", format]).arg(src).arg("--out").arg(to).output()?;
+    // sips comes with macOS and knows every format of an iPhone
+    let out = if crate::system::MAC {
+        let format = if ext == "jpg" { "jpeg" } else { ext };
+        crate::system::program("/usr/bin/sips").args(["-s", "format", format]).arg(src).arg("--out").arg(to).output()
+    } else {
+        let codec = if ext == "jpg" { "mjpeg" } else { "png" };
+        let mut c = crate::system::program("ffmpeg");
+        c.args(["-v", "error", "-y", "-i"]).arg(src);
+        c.args(["-frames:v", "1", "-c:v", codec, "-q:v", "2", "-f", "image2", "-update", "1"]).arg(to).output()
+    }?;
     if out.status.success() && to.is_file() {
         return Ok(());
     }
+    log::warn!("{} was not converted: {}", src.display(), String::from_utf8_lossy(&out.stderr).trim());
     Err(io::Error::other(tr("error.bad_image")))
 }
 
@@ -163,18 +172,22 @@ fn already_in(src: &Path, input: &Path) -> io::Result<Option<PathBuf>> {
 
 /// Save image data from the clipboard. `ext` is the format of `data`.
 pub fn paste(dir: &Path, data: &[u8], ext: &str, stem: Option<&str>) -> io::Result<PathBuf> {
-    let input = dir.join("input");
-    fs::create_dir_all(&input)?;
+    keep(&dir.join("input"), data, ext, stem)
+}
+
+/// The same for any folder.
+pub(crate) fn keep(input: &Path, data: &[u8], ext: &str, stem: Option<&str>) -> io::Result<PathBuf> {
+    fs::create_dir_all(input)?;
     let own = chrono::Local::now().format("tempel_%Y-%m-%d_%H-%M-%S").to_string();
     let raw = input.join(format!(".studio-paste-{}.{ext}", std::process::id()));
     fs::write(&raw, data)?;
     let result = (|| {
         if IMAGE.contains(&ext) {
-            return place(&raw, &input, stem.unwrap_or(&own), ext);
+            return place(&raw, input, stem.unwrap_or(&own), ext);
         }
         let png = raw.with_extension("png.tmp");
         convert(&raw, &png, "png")?;
-        place(&png, &input, stem.unwrap_or(&own), "png")
+        place(&png, input, stem.unwrap_or(&own), "png")
     })();
     let _ = fs::remove_file(&raw);
     result
@@ -231,7 +244,7 @@ pub fn rename(ep_dir: &Path, file: &Path, stem: &str) -> io::Result<PathBuf> {
     let clean: String = stem
         .trim()
         .chars()
-        .map(|c| if c.is_whitespace() || matches!(c, '/' | ':' | '\\') { '_' } else { c })
+        .map(|c| if c.is_whitespace() || matches!(c, '/' | ':' | '\\' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .collect();
     let clean = clean.trim_start_matches('.');
     let own = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -243,14 +256,21 @@ pub fn rename(ep_dir: &Path, file: &Path, stem: &str) -> io::Result<PathBuf> {
     }
     let ext = file.extension().unwrap_or_default().to_string_lossy();
     let dir = file.parent().unwrap_or(ep_dir);
-    // a change of case only is the same file on macOS
+    // a change of case only is the same file on macOS and Windows
     let to = if clean.eq_ignore_ascii_case(&own) { dir.join(format!("{clean}.{ext}")) } else { free_name(dir, clean, &ext) };
     fs::rename(file, &to)?;
     crate::needs::renamed(&ep_dir.join("requirement.md"), &shown(file), &shown(&to))?;
     Ok(to)
 }
 
-/// Move a file to the macOS Trash, where it can be put back.
+/// Move a file to the Trash or the Recycle Bin, where it can be put back.
+#[cfg(not(target_os = "macos"))]
+pub fn trash(file: &Path) -> io::Result<()> {
+    trash::delete(file).map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// Move a file to the Trash, where it can be put back.
+#[cfg(target_os = "macos")]
 pub fn trash(file: &Path) -> io::Result<()> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));

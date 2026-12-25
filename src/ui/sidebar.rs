@@ -6,9 +6,12 @@ use studio::text::tr;
 
 impl Studio {
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<AnyElement> =
-            self.visible(cx).into_iter().map(|e| self.episode_row(e, cx).into_any_element()).collect();
-        let empty = rows.is_empty();
+        let count = self.visible(cx).len();
+        // only the rows in sight are built: while a file is dragged over the window all of it is drawn at every move
+        let rows = uniform_list("episodes", count, cx.processor(|s, sight: std::ops::Range<usize>, _, cx| {
+            let seen: Vec<&Episode> = s.visible(cx).into_iter().skip(sight.start).take(sight.len()).collect();
+            seen.into_iter().map(|e| div().w_full().pb(px(2.)).child(s.episode_row(e, cx))).collect::<Vec<_>>()
+        }));
         div()
             .w(px(246.))
             .h_full()
@@ -20,7 +23,8 @@ impl Studio {
             .border_color(rgb(LINE))
             .child(
                 div()
-                    .pt(px(38.))
+                    // room for the buttons macOS puts there
+                    .pt(px(if studio::system::MAC { 38. } else { 12. }))
                     .px(px(12.))
                     .pb(px(8.))
                     .flex()
@@ -40,21 +44,14 @@ impl Studio {
                     )
                     .child(Input::new(&self.search).prefix(icon("search", 12., DIM)).h(px(26.)).text_size(px(12.))),
             )
+            .child(self.library_row(cx))
             .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("episodes")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.episode_scroll)
-                        .px(px(6.))
-                        .pb(px(8.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .children(rows)
-                        .when(empty, |d| d.child(note(tr("sidebar.nothing")).px(px(8.)))),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(6.))
+                    .child(rows.size_full().track_scroll(self.episode_scroll.clone()))
+                    .when(count == 0, |d| d.child(note(tr("sidebar.nothing")).px(px(8.)))),
             )
             .child(self.repo_bar(cx))
             .child(self.stage_bar(cx))
@@ -98,6 +95,43 @@ impl Studio {
             .border_t_1()
             .border_color(rgb(LINE))
             .children(chips)
+    }
+
+    /// What all episodes share, above them.
+    fn library_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selected = self.in_library();
+        let agent = self.agents.get(library::ID);
+        let asks = agent.is_some_and(|l| !l.session.asks.is_empty());
+        div().px(px(6.)).pb(px(5.)).mb(px(5.)).border_b_1().border_color(rgb(LINE)).child(
+            div()
+                .id(library::ID)
+                .debug_selector(|| library::ID.into())
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(7.))
+                .gap(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgba(CLEAR))
+                .text_size(px(12.5))
+                .map(|d| if selected { d.bg(rgb(ACTIVE)).font_weight(FontWeight::MEDIUM) } else { d.hover(|s| s.bg(rgb(RAISED))) })
+                .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(YELLOW)).bg(rgb(RAISED)))
+                .on_drop(cx.listener(|s, files: &ExternalPaths, window, cx| {
+                    s.open_library(window, cx);
+                    if s.in_library() {
+                        s.give(Clip::Files(files.paths().to_vec()), cx);
+                    }
+                }))
+                .tip(tr("library.tip"))
+                .click(cx.listener(|s, _, window, cx| s.open_library(window, cx)))
+                .child(match agent.and_then(Live::working) {
+                    Some(started) => spinner(13., started).into_any_element(),
+                    None => icon("layers", 13., YELLOW).into_any_element(),
+                })
+                .child(div().flex_1().child(tr("library.title")))
+                .when(asks, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(ORANGE)))),
+        )
     }
 
     fn episode_row(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {

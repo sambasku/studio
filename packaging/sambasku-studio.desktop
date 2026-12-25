@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SambasKu Studio
+Comment=Manage SambasKu episodes, from one clue to the finished video
+Exec=sambasku-studio
+Icon=sambasku-studio
+Terminal=false
+Categories=AudioVideo;
+StartupWMClass=com.sambasku.studio

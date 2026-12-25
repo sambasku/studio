@@ -239,7 +239,7 @@ impl Studio {
                             ),
                     )
                     .when(dirty, |d| {
-                        d.child(button("save", tr("save"), Some("check"), Look::Main).tip("⌘S").click_if(
+                        d.child(button("save", tr("save"), Some("check"), Look::Main).tip(tr("save.tip")).click_if(
                             !conflict,
                             cx.listener(|s, _, window, cx| {
                                 s.save(window, cx);
