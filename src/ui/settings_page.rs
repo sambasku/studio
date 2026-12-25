@@ -202,7 +202,7 @@ impl Studio {
         assets_page::overlay("settings", cx).child(rise(self.settings_card(p, cx), "settings-in", 10.))
     }
 
-    fn settings_card(&self, p: &Prefs, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn settings_card(&self, p: &Prefs, cx: &mut Context<Self>) -> Div {
         let field = |glyph, title, tip| div().flex().flex_col().gap(px(5.)).child(heading(glyph, title, tip));
         let line = || div().flex().items_center().gap(px(8.)).min_h(px(28.));
         let typed = p.address.read(cx).value().trim().to_string();
@@ -282,7 +282,6 @@ impl Studio {
             .id("settings-card")
             .w(px(500.))
             .max_h(relative(0.92))
-            .overflow_y_scroll()
             .p(px(18.))
             .flex()
             .flex_col()
@@ -310,5 +309,6 @@ impl Studio {
             .child(agent)
             .when(self.root.is_some(), |d| d.child(self.tools_field(p, cx)))
             .children(self.help_fields(cx))
+            .scrolls()
     }
 }

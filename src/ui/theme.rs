@@ -1,6 +1,7 @@
 //! Togok's dark theme (github.com/srctool/togok) without its blue: neutral greys, and the yellow of
 //! style_tokens.json as the accent; the other colours only tell how far an episode is. Also the logos and the icon files.
 use gpui::*;
+use gpui_component::scroll::ScrollbarShow;
 use gpui_component::{Theme, ThemeMode};
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
@@ -12,6 +13,8 @@ pub const RAISED: u32 = 0x232323;
 /// the selected episode, a pressed button
 pub const ACTIVE: u32 = 0x2b2b2b;
 pub const LINE: u32 = 0x2e2e2e;
+/// how far something is scrolled
+pub const MARK: u32 = 0x565656;
 pub const TEXT: u32 = 0xf3f3f3;
 pub const DIM: u32 = 0xa3a3a3;
 pub const YELLOW: u32 = 0xffce28;
@@ -79,7 +82,8 @@ pub fn setup(cx: &mut App) {
     t.popover = c(SIDE);
     t.popover_foreground = c(TEXT);
     t.scrollbar = Hsla::from(rgba(CLEAR));
-    t.scrollbar_thumb = c(LINE);
+    t.scrollbar_thumb = c(MARK);
+    t.scrollbar_show = ScrollbarShow::Always;
     t.scrollbar_thumb_hover = c(DIM);
     t.radius = px(6.);
     t.shadow = false;

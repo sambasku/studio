@@ -3,6 +3,7 @@ use super::motion::pop;
 use super::theme::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::scroll::ScrollbarHandle;
 use gpui_component::text::TextViewStyle;
 use gpui_component::tooltip::Tooltip;
 
@@ -155,12 +156,11 @@ pub fn arrow(open: bool) -> Div {
     pop(if open { "down" } else { "right" }, 11., DIM)
 }
 
-/// A block of code or output with its own scrolling.
+/// A block of code or output; `scrolls` finishes it.
 pub fn code_block(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .max_h(px(260.))
-        .overflow_y_scroll()
         .px(px(10.))
         .py(px(7.))
         .rounded(px(6.))
@@ -210,4 +210,64 @@ pub fn reading(gap: f32) -> TextViewStyle {
             _ => 13.,
         })
     })
+}
+
+/// A box whose content scrolls up and down, with a mark at its right edge that shows how much there is and where this
+/// is. The mark is only to look at, so it never takes a click from what is under it.
+pub trait Scrolls {
+    fn scrolls(self) -> Div;
+}
+
+impl Scrolls for Stateful<Div> {
+    fn scrolls(mut self) -> Div {
+        let mut outer = div();
+        let (own, out) = (self.style(), outer.style());
+        // the place and the look of the box belong to what stays, the inside to what moves
+        macro_rules! give {
+            ($($name:ident),+) => { $(std::mem::swap(&mut out.$name, &mut own.$name);)+ };
+        }
+        give!(size, min_size, max_size, margin, flex_grow, flex_shrink, flex_basis, align_self);
+        give!(background, border_widths, border_color, border_style, corner_radii);
+        outer.relative().flex().flex_col().overflow_hidden().child(Moving(self))
+    }
+}
+
+#[derive(IntoElement)]
+struct Moving(Stateful<Div>);
+
+impl RenderOnce for Moving {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.0.interactivity().element_id.clone().unwrap_or("moving".into());
+        let handle = window.use_keyed_state(id, cx, |_, _| ScrollHandle::default()).read(cx).clone();
+        let fit = |d: Div| d.flex_grow().flex_shrink().min_h_0();
+        fit(div().relative().flex().flex_col())
+            .child(self.0.flex_grow().flex_shrink().min_h_0().overflow_y_scroll().track_scroll(&handle))
+            .child(scroll_mark(&handle))
+    }
+}
+
+/// For a list, which brings its own handle. It goes over the list, into a box that is `relative`.
+pub fn scroll_mark<H: ScrollbarHandle + Clone>(handle: &H) -> impl IntoElement + use<H> {
+    let handle = handle.clone();
+    canvas(
+        |_, _, _| (),
+        move |place, _, window, _| {
+            let (view, all) = (place.size.height, handle.content_size().height);
+            let more = all - view;
+            if more < px(2.) || view < px(30.) {
+                return;
+            }
+            let place = place.inset(px(3.));
+            let view = place.size.height;
+            let long = (view * (view / all)).max(px(24.)).min(view);
+            let far = (-handle.offset().y / more).clamp(0., 1.);
+            let at = point(place.origin.x, place.origin.y + (view - long) * far);
+            window.paint_quad(fill(Bounds::new(at, size(place.size.width, long)), rgb(MARK)).corner_radii(px(2.)));
+        },
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .right_0()
+    .w(px(10.))
 }

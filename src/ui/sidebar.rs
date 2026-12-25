@@ -49,11 +49,13 @@ impl Studio {
             .child(self.library_row(cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .px(px(6.))
                     .child(rows.size_full().track_scroll(self.episode_scroll.clone()))
-                    .when(count == 0, |d| d.child(note(tr("sidebar.nothing")).px(px(8.)))),
+                    .when(count == 0, |d| d.child(note(tr("sidebar.nothing")).px(px(8.))))
+                    .child(scroll_mark(&self.episode_scroll)),
             )
             .child(self.repo_bar(cx))
             .child(self.stage_bar(cx))
