@@ -1,24 +1,45 @@
-//! Bahan: audio, screens and the checklist. Files can be dropped anywhere on the page.
+//! Assets: audio, screens and the checklist, with the file that answers each item. Files can be dropped anywhere.
 use super::theme::*;
 use super::widgets::*;
 use super::*;
 use studio::episode::{Audio, Media, Place, VIDEO, has_ext};
 use studio::media::{clock, size};
-use studio::needs::Need;
+use studio::needs::{Link, Need};
+use studio::text::{count, fill, tr};
 
 const TILE: f32 = 96.;
-/// Rows of separate clips shown before "Tampilkan semua".
+/// Rows of separate clips shown before the rest is asked for.
 const FEW: usize = 5;
+
+/// A screen on its way to the checklist item it answers.
+struct Carried(String);
+
+impl Render for Carried {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .bg(rgb(YELLOW))
+            .text_color(rgb(INK))
+            .text_size(px(11.5))
+            .child(icon("link", 12., INK))
+            .child(self.0.clone())
+    }
+}
 
 impl Studio {
     pub(super) fn assets_page(&mut self, ep: &Episode, cx: &mut Context<Self>) -> AnyElement {
         let missing = ep.needs.iter().filter(|n| n.required && !n.done).count();
         let status = if ep.published {
-            "Sudah diunggah".into()
+            tr("stage.published").into()
         } else if ep.audio.is_empty() {
-            "Belum ada suara".into()
+            tr("blocked.no_audio").into()
         } else if missing > 0 {
-            format!("Kurang {missing} layar wajib")
+            count("assets.missing", missing)
         } else {
             String::new()
         };
@@ -49,19 +70,19 @@ impl Studio {
                             .child(self.screen_section(ep, cx)),
                     )
                     .child(self.needs_section(ep, cx)),
-                SharedString::from(format!("bahan-{}", ep.id)),
+                SharedString::from(format!("assets-{}", ep.id)),
                 6.,
             ))
             .child(
                 footer(status, "")
                     .child(
-                        button("paste", "Tempel", Some("paste"), Look::Plain)
-                            .tip("Tempel gambar atau file dari clipboard (⌘V).")
+                        button("paste", tr("assets.paste"), Some("paste"), Look::Plain)
+                            .tip(tr("assets.paste.tip"))
                             .click(cx.listener(|s, _, window, cx| s.paste_button(None, window, cx))),
                     )
                     .child(
-                        button("pick", "Tambah file", Some("plus"), Look::Main)
-                            .tip("Pilih suara, gambar, atau rekaman layar. File juga bisa diseret ke mana saja di halaman ini.")
+                        button("pick", tr("assets.add"), Some("plus"), Look::Main)
+                            .tip(tr("assets.add.tip"))
                             .click(cx.listener(|s, _, window, cx| s.pick_files(None, window, cx))),
                     ),
             )
@@ -84,12 +105,12 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(heading("wave", "Suara", "MP3, WAV, atau M4A. Suara tunggal yang baru masuk langsung dipakai, yang lama pindah ke input/asli."))
+                    .child(heading("wave", tr("assets.audio"), tr("assets.audio.tip")))
                     .when(none_in_use, |d| {
                         let (text, tip) = if clips > 1 {
-                            ("Belum dirakit", "Klip-klip ini belum jadi satu narasi, jadi produksi belum bisa memakainya.")
+                            (tr("audio.clips_only"), tr("audio.clips_only.tip"))
                         } else {
-                            ("Belum dipakai", "Klik Pakai kalau rekaman ini sudah cocok.")
+                            (tr("audio.unused"), tr("audio.unused.tip"))
                         };
                         d.child(
                             div()
@@ -106,7 +127,7 @@ impl Studio {
                     })
                     .child(div().flex_1())
                     .when(hidden > 0 || (self.all_audio && clips > FEW), |d| {
-                        let label = if self.all_audio { "Ringkas" } else { "Semua klip" };
+                        let label = if self.all_audio { tr("audio.fewer") } else { tr("audio.all_clips") };
                         d.child(button("all-audio", label, None, Look::Quiet).mr(px(-8.)).click(cx.listener(
                             |s, _, _, cx| {
                                 s.all_audio = !s.all_audio;
@@ -128,7 +149,7 @@ impl Studio {
                         .border_dashed()
                         .border_color(rgb(LINE))
                         .child(icon("mic", 14., DIM))
-                        .child(note("Seret suara ke sini")),
+                        .child(note(tr("audio.drop"))),
                 )
             })
             .when(!rows.is_empty(), |d| d.child(div().mx(px(-8.)).flex().flex_col().children(rows)))
@@ -138,44 +159,35 @@ impl Studio {
         let key = SharedString::from(a.file.path.to_string_lossy().into_owned());
         let playing = self.player.as_ref().filter(|p| p.path == a.file.path);
         let length = self.lengths.get(&stamp(&a.file)).copied();
-        let time = match (playing, length) {
-            (Some(p), Some(l)) => format!("{} / {}", clock(p.started.elapsed().as_secs_f64().min(l)), clock(l)),
-            (None, Some(l)) => clock(l),
-            _ => String::new(),
-        };
+        let time = length.map(clock).unwrap_or_default();
         let place = match a.place {
             Place::Input => "input",
             Place::Original => "input/asli",
             Place::VoiceStudio => "input/voicestudio",
         };
         let (play, take, show, bin) = (a.file.path.clone(), a.clone(), a.file.path.clone(), a.file.path.clone());
-        div()
-            .id(key.clone())
-            .group("audio")
+        let running = playing.is_some_and(|p| !p.paused);
+        let row = div()
+            .id("row")
             .flex()
             .items_center()
             .gap(px(8.))
             .h(px(28.))
-            .pl(px(4.))
-            .pr(px(8.))
-            .rounded(px(8.))
-            .hover(|s| s.bg(rgb(RAISED)))
             .child(
                 div()
                     .id("play")
+                    .debug_selector(|| format!("play-{}", a.file.name))
                     .size(px(22.))
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .hover(|s| s.bg(rgb(LINE)))
-                    .child(if playing.is_some() {
-                        equalizer().into_any_element()
-                    } else {
-                        pop("play", 12., TEXT).into_any_element()
-                    })
-                    .click(cx.listener(move |s, _, _, cx| s.toggle_play(&play, cx))),
+                    .when(playing.is_some(), |d| d.bg(rgb(YELLOW)))
+                    .when(playing.is_none(), |d| d.hover(|s| s.bg(rgb(LINE))))
+                    .tip(tr(if running { "audio.pause" } else { "audio.play" }))
+                    .child(pop(if running { "pause" } else { "play" }, 12., if playing.is_some() { INK } else { TEXT }))
+                    .click(cx.listener(move |s, _, window, cx| s.toggle_play(&play, window, cx))),
             )
             .child(
                 div()
@@ -192,11 +204,11 @@ impl Studio {
                     .invisible()
                     .group_hover("audio", |s| s.visible())
                     .child(
-                        icon_button("reveal", "folder", "Tampilkan di Finder")
+                        icon_button("reveal", "folder", tr("show_in_finder"))
                             .click(move |_, _, cx| cx.reveal_path(&show)),
                     )
                     .child(
-                        icon_button("bin", "trash", "Buang ke Trash")
+                        icon_button("bin", "trash", tr("trash"))
                             .click(cx.listener(move |s, _, window, cx| s.throw_away(&bin, window, cx))),
                     ),
             )
@@ -218,24 +230,78 @@ impl Studio {
                     .text_size(px(12.))
                     .text_color(rgb(GREEN))
                     .child(pop("check", 12., GREEN))
-                    .child("Dipakai")
+                    .child(tr("audio.in_use"))
                     .into_any_element()
             } else {
-                button("use", "Pakai", None, Look::Quiet)
-                    .tip("Jadikan narasi untuk produksi. Yang dipakai sekarang pindah ke input/asli.")
+                button("use", tr("audio.use"), None, Look::Quiet)
+                    .tip(tr("audio.use.tip"))
                     .mr(px(-8.))
                     .click_if(self.job.is_none(), cx.listener(move |s, _, window, cx| s.use_audio(&take, window, cx)))
                     .into_any_element()
-            }))
+            }));
+        div()
+            .id(key.clone())
+            .group("audio")
+            .pl(px(4.))
+            .pr(px(8.))
+            .rounded(px(8.))
+            .hover(|s| s.bg(rgb(RAISED)))
+            .when(playing.is_some(), |d| d.bg(rgb(SIDE)))
+            .child(row)
+            .children(playing.map(|p| self.progress(p, cx)))
+    }
+
+    /// How far the sound is; click or drag to go somewhere else.
+    fn progress(&self, p: &Player, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        fade(self.track(p.position(), p.length, cx).pl(px(30.)).pb(px(7.)), "progress-in")
+    }
+
+    /// The time, a bar to click or drag, and the length.
+    fn track(&self, now: f64, length: f64, cx: &mut Context<Self>) -> Div {
+        let part = if length > 0. { (now / length) as f32 } else { 0. };
+        let track = self.track.clone();
+        let time = |t: f64| div().w(px(30.)).flex_none().text_size(px(11.)).text_color(rgb(DIM)).child(clock(t));
+        let line = div().w_full().h(px(4.)).rounded_full().bg(rgb(LINE));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(time(now).text_color(rgb(TEXT)))
+            .child(
+                div()
+                    .id("track")
+                    .debug_selector(|| "track".into())
+                    .relative()
+                    .flex_1()
+                    .h(px(12.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(canvas(move |bounds, _, _| track.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+                    .child(line.child(div().h_full().w(relative(part)).rounded_full().bg(rgb(YELLOW))))
+                    .child(
+                        div().absolute().left(relative(part)).ml(px(-5.)).top(px(1.)).size(px(10.)).rounded_full().bg(rgb(YELLOW)),
+                    )
+                    // the end of a click on it must not close the viewer around it
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|s, e: &MouseDownEvent, _, cx| s.seek_to(e.position.x, cx)))
+                    .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            s.seek_to(e.position.x, cx)
+                        }
+                    })),
+            )
+            .child(time(length))
     }
 
     fn screen_section(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tiles: Vec<_> = ep.screens.iter().map(|f| self.tile(f, cx)).collect();
+        let answers = |f: &Media| ep.needs.iter().find(|n| n.links.iter().any(|l| l.name == f.name)).map(|n| n.label().to_string());
+        let tiles: Vec<_> = ep.screens.iter().map(|f| self.tile(f, answers(f), cx)).collect();
         div()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(div().h(px(24.)).flex().items_center().child(heading("image", "Layar", "Screenshot dan rekaman layar. Klik untuk melihat besar, arahkan kursor untuk ganti nama atau membuang.")))
+            .child(div().h(px(24.)).flex().items_center().child(heading("image", tr("assets.screens"), tr("assets.screens.tip"))))
             .child(
                 div()
                     .flex()
@@ -258,15 +324,16 @@ impl Studio {
                             .border_color(rgb(LINE))
                             .hover(|s| s.bg(rgb(RAISED)).border_color(rgb(DIM)))
                             .child(icon("plus", 16., YELLOW))
-                            .child(note("Tambah"))
-                            .tip("Klik, seret, atau tempel gambar (⌘V).")
+                            .child(note(tr("add")))
+                            .tip(tr("screens.add.tip"))
                             .click(cx.listener(|s, _, window, cx| s.pick_files(None, window, cx))),
                     )
                     .children(tiles),
             )
     }
 
-    fn tile(&self, f: &Media, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// `answers` is the checklist item this screen is for.
+    fn tile(&self, f: &Media, answers: Option<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let movie = has_ext(&f.path, &VIDEO);
         let thumb = self.thumbs.get(&stamp(f)).cloned();
         let naming = self.rename.as_ref().filter(|r| r.path == f.path).map(|r| r.input.clone());
@@ -281,6 +348,7 @@ impl Studio {
             .child(
                 div()
                     .id("picture")
+                    .debug_selector(|| format!("tile-{}", f.name))
                     .relative()
                     .w(px(TILE))
                     .h(px(TILE * 16. / 9.))
@@ -291,21 +359,24 @@ impl Studio {
                     .overflow_hidden()
                     .hover(|s| s.border_color(rgb(DIM)))
                     .children(thumb.map(|t| fade(img(t).size_full().rounded(px(7.)).object_fit(ObjectFit::Contain), "thumb")))
-                    .when(movie, |d| {
-                        d.child(
-                            div().absolute().left(px(6.)).bottom(px(6.)).p(px(4.)).rounded(px(6.)).bg(rgb(SIDE)).child(icon(
-                                "film", 13., TEXT,
-                            )),
-                        )
-                    })
-                    .click(cx.listener(move |s, _, _, cx| {
-                        if movie {
-                            cx.open_with_system(&open);
-                        } else {
-                            s.viewer = Some(open.clone());
-                            cx.notify();
-                        }
+                    .when(movie, |d| d.child(play_mark(30.)))
+                    .children(answers.map(|need| {
+                        div()
+                            .id("answers")
+                            .absolute()
+                            .left(px(6.))
+                            .bottom(px(6.))
+                            .p(px(3.))
+                            .rounded(px(5.))
+                            .bg(rgb(GREEN))
+                            .tip(fill("screens.linked", &[("need", &need)]))
+                            .child(icon("link", 11., INK))
                     }))
+                    .on_drag(Carried(f.name.clone()), |c, _, _, cx| {
+                        let name = c.0.clone();
+                        cx.new(|_| Carried(name))
+                    })
+                    .click(cx.listener(move |s, _, window, cx| s.view_file(open.clone(), window, cx)))
                     .child(
                         div()
                             .absolute()
@@ -316,11 +387,11 @@ impl Studio {
                             .bg(rgb(SIDE))
                             .invisible()
                             .group_hover("tile", |s| s.visible())
-                            .child(icon_button("name", "pencil", "Ganti nama").click(cx.listener(move |s, _, window, cx| {
+                            .child(icon_button("name", "pencil", tr("rename")).click(cx.listener(move |s, _, window, cx| {
                                 cx.stop_propagation();
                                 s.start_rename(name.clone(), false, window, cx);
                             })))
-                            .child(icon_button("bin", "trash", "Buang ke Trash").click(cx.listener(
+                            .child(icon_button("bin", "trash", tr("trash")).click(cx.listener(
                                 move |s, _, window, cx| {
                                     cx.stop_propagation();
                                     s.throw_away(&bin, window, cx);
@@ -343,24 +414,49 @@ impl Studio {
     fn needs_section(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let done = ep.needs.iter().filter(|n| n.done).count();
         let rows: Vec<_> = ep.needs.iter().enumerate().map(|(i, n)| self.need_row(i, n, cx)).collect();
+        let lines: Vec<String> = ep.needs.iter().map(|n| n.line.clone()).collect();
+        let all_open = lines.iter().all(|l| self.open_needs.contains(l));
         div()
-            .w(px(250.))
+            .w(px(290.))
             .flex()
             .flex_none()
             .flex_col()
             .gap(px(4.))
             .child(
-                div().h(px(24.)).flex().items_center().justify_between().child(heading("list", "Kebutuhan", "Daftar dari requirement.md. Lepas file di baris yang cocok: namanya disesuaikan dan barisnya tercentang.")).when(
-                    !ep.needs.is_empty(),
-                    |d| d.child(note(format!("{done}/{}", ep.needs.len()))),
-                ),
+                div()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(heading("list", tr("assets.needs"), tr("assets.needs.tip")))
+                    .when(!ep.needs.is_empty(), |d| {
+                        d.child(chip(format!("{done}/{}", ep.needs.len()))).child(div().flex_1()).child(
+                            button("open-needs", if all_open { tr("needs.collapse") } else { tr("needs.expand") }, None, Look::Quiet)
+                                .mr(px(-8.))
+                                .click(cx.listener(move |s, _, _, cx| {
+                                    s.open_needs = if all_open { HashSet::new() } else { lines.iter().cloned().collect() };
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
-            .when(ep.needs.is_empty(), |d| d.child(note("Belum ada daftar")))
+            .when(ep.needs.is_empty(), |d| d.child(note(tr("needs.none"))))
             .child(div().mx(px(-8.)).flex().flex_col().children(rows))
     }
 
     fn need_row(&self, i: usize, n: &Need, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (tick, dropped, pasted) = (n.clone(), n.clone(), n.clone());
+        let (tick, dropped, carried, pasted) = (n.clone(), n.clone(), n.clone(), n.clone());
+        let open = self.open_needs.contains(&n.line);
+        let line = n.line.clone();
+        let files: Vec<_> = n.links.iter().map(|l| self.linked_file(i, n, l, cx).into_any_element()).collect();
+        let lost = n.links.iter().any(|l| l.file.is_none());
+        let (state, color) = match (lost, n.links.is_empty(), n.done) {
+            (true, ..) => (tr("needs.lost"), RED),
+            (_, false, _) => (tr("needs.linked"), GREEN),
+            (_, _, true) => (tr("needs.done"), DIM),
+            _ if n.required => (tr("needs.required"), YELLOW),
+            _ => (tr("needs.optional"), DIM),
+        };
         div()
             .id(("need", i))
             .group("need")
@@ -369,15 +465,17 @@ impl Studio {
             .relative()
             .gap(px(8.))
             .px(px(7.))
-            .py(px(4.))
+            .py(px(5.))
             .rounded(px(8.))
             .border_1()
             .border_color(rgba(CLEAR))
             .hover(|s| s.bg(rgb(RAISED)))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(YELLOW)).bg(rgb(RAISED)))
+            .drag_over::<Carried>(|s, _, _, _| s.border_color(rgb(YELLOW)).bg(rgb(RAISED)))
             .on_drop(cx.listener(move |s, files: &ExternalPaths, window, cx| {
                 s.import(files.paths().to_vec(), Some(dropped.clone()), window, cx)
             }))
+            .on_drop(cx.listener(move |s, c: &Carried, window, cx| s.link(&carried, c.0.clone(), window, cx)))
             .child(
                 div()
                     .id("tick")
@@ -391,86 +489,180 @@ impl Studio {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .line_height(px(17.))
-                            .text_color(rgb(if n.done { DIM } else { TEXT }))
-                            .child(n.label().to_string()),
+                            .id("text")
+                            .debug_selector(|| format!("need-text-{i}"))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .line_height(px(17.))
+                                    .text_color(rgb(if n.done { DIM } else { TEXT }))
+                                    .child(n.label().to_string()),
+                            )
+                            .child(div().flex().items_center().gap(px(5.)).child(note(state).text_color(rgb(color))).when(!n.detail.is_empty(), |d| d.child(arrow(open))))
+                            .when(!n.detail.is_empty(), |d| {
+                                let text = note(n.detail.clone());
+                                d.child(if open {
+                                    rise(text.pt(px(3.)), ("need-in", i), -4.).into_any_element()
+                                } else {
+                                    text.one_line().into_any_element()
+                                })
+                            })
+                            .click(cx.listener(move |s, _, _, cx| {
+                                if !s.open_needs.remove(&line) {
+                                    s.open_needs.insert(line.clone());
+                                }
+                                cx.notify();
+                            })),
                     )
-                    .when(!n.done && !n.detail.is_empty(), |d| {
-                        d.child(div().id("detail").tip(n.detail.clone()).child(note(n.detail.clone()).one_line()))
-                    }),
+                    .children(files),
             )
-            .when(n.required && !n.done, |d| {
-                d.child(div().flex_none().text_size(px(11.)).line_height(px(17.)).text_color(rgb(YELLOW)).child("wajib"))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(4.))
+                    .flex()
+                    .rounded(px(6.))
+                    .bg(rgb(ACTIVE))
+                    .invisible()
+                    .group_hover("need", |s| s.visible())
+                    .child(icon_button("paste-here", "paste", tr("needs.paste")).click(cx.listener({
+                        let pasted = pasted.clone();
+                        move |s, _, window, cx| s.paste_button(Some(pasted.clone()), window, cx)
+                    })))
+                    .child(icon_button("add-here", "plus", tr("needs.add")).click(cx.listener(
+                        move |s, _, window, cx| s.pick_files(Some(pasted.clone()), window, cx),
+                    ))),
+            )
+    }
+
+    /// The file that answers an item: a small picture that opens it, its name, and a way to take it off.
+    fn linked_file(&self, i: usize, n: &Need, l: &Link, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let thumb = l.file.as_ref().and_then(|f| self.thumbs.get(&stamp(f)).cloned());
+        let sound = l.file.as_ref().is_some_and(|f| has_ext(&f.path, &episode::AUDIO));
+        let movie = l.file.as_ref().is_some_and(|f| has_ext(&f.path, &VIDEO));
+        let path = l.file.as_ref().map(|f| f.path.clone());
+        let (need, name) = (n.clone(), l.name.clone());
+        let glyph = if l.file.is_none() { "alert" } else if sound { "wave" } else { "image" };
+        div()
+            .id(SharedString::from(format!("linked-{i}-{}", l.name)))
+            .debug_selector(|| format!("linked-{i}"))
+            .mt(px(5.))
+            .p(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .bg(rgb(ACTIVE))
+            .tip(if l.file.is_some() { format!("input/{}", l.name) } else { tr("needs.lost.tip").to_string() })
+            .child(
+                div().relative().w(px(22.)).h(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(4.)).bg(rgb(BACK)).overflow_hidden().map(
+                    |d| match thumb {
+                        Some(t) => d.child(img(t).size_full().object_fit(ObjectFit::Cover)).when(movie, |d| d.child(play_mark(14.))),
+                        None => d.child(icon(glyph, 12., if l.file.is_some() { DIM } else { RED })),
+                    },
+                ),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    note(l.name.clone()).one_line().text_size(px(11.)).text_color(rgb(if l.file.is_some() { TEXT } else { RED })),
+                ),
+            )
+            .when(l.ours, |d| {
+                d.child(icon_button("unlink", "close", tr("needs.unlink")).click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.unlink(&need, &name, window, cx);
+                })))
             })
-            .when(!n.done, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(4.))
-                        .bottom(px(3.))
-                        .rounded(px(6.))
-                        .bg(rgb(ACTIVE))
-                        .invisible()
-                        .group_hover("need", |s| s.visible())
-                        .child(icon_button("paste-here", "paste", "Tempel gambar untuk baris ini").click(cx.listener(
-                            move |s, _, window, cx| s.paste_button(Some(pasted.clone()), window, cx),
-                        ))),
-                )
+            .when_some(path, |d, path| {
+                d.click(cx.listener(move |s, _, window, cx| {
+                    if sound { s.toggle_play(&path, window, cx) } else { s.view_file(path.clone(), window, cx) }
+                }))
             })
     }
 
-    /// One screen at full size, over everything.
-    pub(super) fn viewer(&self, ep: &Episode, path: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
-        let pictures = ep.screens.iter().filter(|f| !has_ext(&f.path, &VIDEO)).count();
+    /// One screen or video at full size, over everything.
+    pub(super) fn viewer(&self, ep: &Episode, path: &Path, full: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        // a finished video is not one of the screens, so there is nothing before or after it
+        let others = ep.screens.len() > 1 && ep.screens.iter().any(|f| f.path == path);
+        let movie = has_ext(path, &VIDEO);
+        let video = self.video.clone();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let shown = path.to_path_buf();
+        let step = |id: &'static str, glyph, tip, by| {
+            icon_button(id, glyph, tip).click_if(others, cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.step_viewer(by, cx)
+            }))
+        };
+        let (before, after) = (step("previous", "left", tr("viewer.previous"), -1), step("next", "right", tr("viewer.next"), 1));
+        let picture = if movie {
+            // macOS draws the video over this empty place
+            div()
+                .id("video-place")
+                .debug_selector(|| "video-place".into())
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .children(self.video.clone().map(|v| canvas(move |b, window, _| v.place(b, window), |_, _, _, _| {}).size_full()))
+                .click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.toggle_video(cx)
+                }))
+                .into_any_element()
+        } else {
+            let key = SharedString::from(name.clone());
+            fade(img(path.to_path_buf()).flex_1().min_w_0().h_full().object_fit(ObjectFit::Contain), key).into_any_element()
+        };
+        let controls = video.map(|v| {
+            let ((now, length), playing) = (v.time(), v.playing());
+            let button = icon_button("play-video", if playing { "pause" } else { "play" }, tr(if playing { "audio.pause" } else { "audio.play" }));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .w(px(420.))
+                .child(button.click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.toggle_video(cx)
+                })))
+                .child(self.track(now, length, cx).flex_1())
+        });
+        let row = div().flex_1().min_h_0().w_full().flex().items_center().gap(px(16.));
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .children(controls)
+            .child(div().text_size(px(12.5)).child(name))
+            .child(
+                icon_button("viewer-full", if full { "window" } else { "full" }, if full { tr("viewer.window") } else { tr("viewer.full") })
+                    .click(cx.listener(|s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.toggle_full(window, cx)
+                    })),
+            )
+            .child(icon_button("viewer-reveal", "folder", tr("show_in_finder")).click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.reveal_path(&shown)
+            }))
+            .child(
+                icon_button("viewer-close", "close", tr("close")).click(cx.listener(|s, _, window, cx| s.close_overlay(window, cx))),
+            );
         overlay("viewer", cx)
             .flex_col()
-            .gap(px(14.))
-            .p(px(28.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.))
-                    .child(
-                        icon_button("previous", "left", "Gambar sebelumnya")
-                            .click_if(pictures > 1, cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.step_viewer(-1, cx)
-                            })),
-                    )
-                    .child(fade(
-                        img(path.to_path_buf()).flex_1().min_w_0().h_full().object_fit(ObjectFit::Contain),
-                        SharedString::from(name.clone()),
-                    ))
-                    .child(
-                        icon_button("next", "right", "Gambar berikutnya")
-                            .click_if(pictures > 1, cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.step_viewer(1, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().text_size(px(12.5)).child(name))
-                    .child(
-                        icon_button("viewer-reveal", "folder", "Tampilkan di Finder")
-                            .click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                cx.reveal_path(&shown)
-                            }),
-                    ),
-            )
+            .map(|d| if full { d.bg(rgb(0x000000)).gap(px(8.)).pb(px(8.)) } else { d.gap(px(12.)).px(px(24.)).pt(px(34.)).pb(px(14.)) })
+            .child(row.child(before).child(picture).child(after))
+            .child(bar)
     }
+}
+
+/// The mark on a picture that is a video.
+pub(super) fn play_mark(size: f32) -> Div {
+    div().absolute().inset_0().flex().items_center().justify_center().child(
+        div().size(px(size)).flex().items_center().justify_center().rounded_full().bg(rgba(0x000000a0)).child(icon("play", size * 0.45, TEXT)),
+    )
 }
 
 /// ElevenLabs starts every clip's name with the same model name; what is said comes after it.

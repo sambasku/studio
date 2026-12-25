@@ -1,5 +1,6 @@
 //! One folder in videos/ read from disk: title, stage, audio, screens, checklist and finished files.
 use crate::needs::{self, Need};
+use crate::text::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -10,7 +11,7 @@ pub const AUDIO: [&str; 5] = ["mp3", "wav", "m4a", "ogg", "flac"];
 pub const IMAGE: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 pub const VIDEO: [&str; 5] = ["mp4", "mov", "m4v", "webm", "mkv"];
 
-/// How far an episode is. The labels are the ones engine/content.py uses.
+/// How far an episode is, the stages engine/content.py uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Script,
@@ -24,12 +25,12 @@ pub enum Stage {
 impl Stage {
     pub fn label(self) -> &'static str {
         match self {
-            Stage::Script => "Naskah",
-            Stage::Audio => "Butuh suara",
-            Stage::Screens => "Butuh layar",
-            Stage::Ready => "Siap produksi",
-            Stage::Video => "Diproduksi",
-            Stage::Published => "Diunggah",
+            Stage::Script => tr("stage.script"),
+            Stage::Audio => tr("stage.audio"),
+            Stage::Screens => tr("stage.screens"),
+            Stage::Ready => tr("stage.ready"),
+            Stage::Video => tr("stage.video"),
+            Stage::Published => tr("stage.published"),
         }
     }
 }
@@ -60,6 +61,25 @@ pub struct Audio {
     pub in_use: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Presenter,
+    /// the one the presenter mostly talks with
+    Partner,
+    Supporting,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Role {
+    /// the name of the character's folder in asset_library/sprites
+    pub name: String,
+    pub part: Part,
+    /// what this character does in the episode, as written in narasi.md
+    pub note: String,
+    /// lines spoken in elevenlabs.txt
+    pub lines: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Episode {
     pub id: String,
@@ -76,6 +96,12 @@ pub struct Episode {
     pub cover: Option<Media>,
     /// the music named in narasi.md, e.g. kapal_belon.mp3
     pub music: Option<String>,
+    /// what the episode is about: `fitur` in narasi.md
+    pub about: Option<String>,
+    pub cast: Vec<Role>,
+    pub date: Option<chrono::NaiveDate>,
+    /// length of the video in seconds, planned or real
+    pub seconds: Option<f64>,
 }
 
 pub fn extension(path: &Path) -> String {
@@ -112,6 +138,48 @@ fn files_below(dir: &Path) -> Vec<Media> {
 }
 
 /// Every episode, newest first: the oldest project ends up at the bottom.
+/// The id of an episode whose folder the agent still has to make: only its number is known.
+pub fn draft_id(number: u32) -> String {
+    format!("{number:02}_")
+}
+
+pub fn number(id: &str) -> Option<u32> {
+    id.split('_').next()?.parse().ok()
+}
+
+impl Episode {
+    /// Shown until the agent has made the folder.
+    pub fn draft(root: &Path, id: &str, clue: &str) -> Self {
+        Self {
+            id: id.into(),
+            number: number(id).unwrap_or(0),
+            title: clue.lines().next().unwrap_or_default().into(),
+            dir: root.join("videos").join(id),
+            stage: Stage::Script,
+            published: false,
+            audio: vec![],
+            screens: vec![],
+            needs: vec![],
+            video: None,
+            cover: None,
+            music: None,
+            about: None,
+            cast: vec![],
+            date: None,
+            seconds: None,
+        }
+    }
+
+    pub fn is_draft(&self) -> bool {
+        self.id.ends_with('_')
+    }
+}
+
+/// Newest on top.
+pub fn sort(all: &mut [Episode]) {
+    all.sort_by(|a, b| b.number.cmp(&a.number).then_with(|| b.id.cmp(&a.id)));
+}
+
 pub fn load_all(root: &Path) -> Vec<Episode> {
     let mut all: Vec<Episode> = fs::read_dir(root.join("videos"))
         .into_iter()
@@ -119,7 +187,7 @@ pub fn load_all(root: &Path) -> Vec<Episode> {
         .flatten()
         .filter_map(|e| load(&e.path()))
         .collect();
-    all.sort_by(|a, b| b.number.cmp(&a.number).then_with(|| b.id.cmp(&a.id)));
+    sort(&mut all);
     all
 }
 
@@ -127,7 +195,7 @@ pub fn load(dir: &Path) -> Option<Episode> {
     let id = dir.file_name()?.to_string_lossy().into_owned();
     let (number, name) = id.split_once('_')?;
     let number = number.parse().ok()?;
-    if !dir.is_dir() {
+    if name.is_empty() || !dir.is_dir() {
         return None;
     }
     let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap_or_default();
@@ -142,7 +210,8 @@ pub fn load(dir: &Path) -> Option<Episode> {
     let audio = list_audio(&dir.join("input"));
     let screens: Vec<Media> =
         files(&dir.join("input")).into_iter().filter(|f| has_ext(&f.path, &IMAGE) || has_ext(&f.path, &VIDEO)).collect();
-    let needs = needs::parse(&read("requirement.md"));
+    let all: Vec<&Media> = screens.iter().chain(audio.iter().map(|a| &a.file)).collect();
+    let needs = needs::parse(&read("requirement.md"), &all);
     let work = files(&dir.join("work"));
     let video = newest_version(&work, ".mp4", |n| !n.contains("Pratinjau"));
     let cover = newest_version(&work, "cover.jpg", |_| true);
@@ -161,7 +230,99 @@ pub fn load(dir: &Path) -> Option<Episode> {
     } else {
         Stage::Ready
     };
-    Some(Episode { id, number, title, dir: dir.into(), stage, published, audio, screens, needs, video, cover, music })
+    let sprites = dir.ancestors().nth(2).unwrap_or(dir).join("asset_library/sprites");
+    let value = |key| field(&script, key);
+    let cast = list_cast(value("pemeran"), value("presenter"), value("lawan"), &read("elevenlabs.txt"), |name| {
+        sprites.join(name).is_dir()
+    });
+    let seconds = value("durasi_detik").and_then(|v| {
+        // "85.8", "76.1 (one take ...)", but not "(not yet, about 82 to 88)"
+        v.split(|c: char| !c.is_ascii_digit() && c != '.').next()?.parse().ok()
+    });
+    let date = value("tanggal").and_then(|v| v.get(..10)?.parse().ok());
+    let about = value("fitur");
+    let dir = dir.into();
+    Some(Episode {
+        id, number, title, dir, stage, published, audio, screens, needs, video, cover, music, about, cast, date, seconds,
+    })
+}
+
+/// Labels in elevenlabs.txt that are voices of a character (ALIAS in engine/voicestudio.py).
+const VOICES: [(&str, &str); 2] = [("mamaguf", "gufron"), ("narrator", "gufron")];
+
+/// Who appears: `pemeran` when it is filled in, else `presenter` and `lawan`, else whoever speaks.
+fn list_cast(
+    all: Option<String>,
+    presenter: Option<String>,
+    partners: Option<String>,
+    script: &str,
+    known: impl Fn(&str) -> bool,
+) -> Vec<Role> {
+    let mut spoken: Vec<(String, usize)> = vec![];
+    for label in script.lines().filter_map(|l| l.split_once(':')).map(|(label, _)| label.trim().to_lowercase()) {
+        let name = VOICES.iter().find(|(voice, _)| *voice == label).map_or(label, |(_, name)| name.to_string());
+        match spoken.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, n)) => *n += 1,
+            // a sentence with a colon in it is not a speaker
+            None if known(&name) => spoken.push((name, 1)),
+            None => {}
+        }
+    }
+    let lead = presenter.map(|p| p.to_lowercase());
+    let partners: Vec<String> = partners.iter().flat_map(|p| p.split(',')).map(|p| p.trim().to_lowercase()).collect();
+    let mut listed = all.map(|a| split_roles(&a)).unwrap_or_default();
+    if listed.is_empty() {
+        let named = lead.iter().chain(&partners).filter(|n| !n.is_empty());
+        listed = named.map(|n| (n.clone(), String::new())).collect();
+    }
+    if listed.is_empty() {
+        listed = spoken.iter().map(|(n, _)| (n.clone(), String::new())).collect();
+    }
+    let role = |(name, note): (String, String)| {
+        let part = if lead.as_ref() == Some(&name) || (lead.is_none() && name == "gufron") {
+            Part::Presenter
+        } else if partners.contains(&name) {
+            Part::Partner
+        } else {
+            Part::Supporting
+        };
+        let lines = spoken.iter().find(|(n, _)| *n == name).map_or(0, |(_, n)| *n);
+        // the part is shown by its own label, so the note need not repeat it
+        let note = match (part, note.split_once(':')) {
+            (Part::Presenter, None) if note == "presenter" => String::new(),
+            (_, Some((kind, rest))) if kind.starts_with("lawan bicara") => rest.trim().to_string(),
+            _ => note,
+        };
+        Role { name, part, note, lines }
+    };
+    listed.into_iter().map(role).collect()
+}
+
+/// "gufron (presenter), baim (asks: a, b; c); three voices" -> the names with their notes.
+fn split_roles(text: &str) -> Vec<(String, String)> {
+    let mut depth = 0;
+    let mut end = text.len();
+    let mut cuts = vec![];
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => cuts.push(i),
+            ';' if depth == 0 => {
+                end = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let starts = std::iter::once(0).chain(cuts.iter().map(|c| c + 1));
+    let ends = cuts.iter().copied().chain([end]);
+    let one = |part: &str| {
+        let (name, note) = part.trim().split_once('(').unwrap_or((part.trim(), ""));
+        let name = name.trim().to_lowercase();
+        (!name.is_empty()).then(|| (name, note.trim_end_matches(')').trim().to_string()))
+    };
+    starts.zip(ends).filter_map(|(a, b)| one(text.get(a..b)?)).collect()
 }
 
 fn list_audio(input: &Path) -> Vec<Audio> {

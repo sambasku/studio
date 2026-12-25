@@ -1,8 +1,10 @@
 # SambasKu Studio
 
-Aplikasi macOS untuk mengurus episode SambasKu: memasukkan suara dan layar, menyunting naskah, lalu menjalankan produksi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs). Tidak ada basis data: yang dibaca dan ditulis adalah berkas di `videos/`, jadi perubahan dari agent atau Finder langsung terlihat.
+Aplikasi macOS untuk mengurus episode SambasKu dari satu clue sampai video jadi: episode baru, naskah, suara dan layar, produksi, lalu push. Agent-nya Claude, dan semua yang ia kerjakan terlihat di dalam aplikasi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs).
 
-![Bahan](docs/bahan.jpg)
+Kontennya ada di repo terpisah, [sambasku/content](https://github.com/sambasku/content). Studio tidak punya basis data: yang dibaca dan ditulis adalah file di folder konten itu, jadi perubahan dari agent atau Finder langsung terlihat.
+
+![Overview](docs/overview.jpg)
 
 ## Pasang
 
@@ -10,51 +12,97 @@ Aplikasi macOS untuk mengurus episode SambasKu: memasukkan suara dan layar, meny
 ./build-app.sh
 ```
 
-Hasilnya `SambasKu Studio.app` di folder ini. Biarkan di sini, karena aplikasi mencari `content_video` dari lokasinya sendiri. Seret ke Dock kalau mau cepat dibuka. Butuh Rust 1.99, `ffmpeg`, dan `.venv-video` yang sama dengan `engine/`.
+Hasilnya `SambasKu Studio.app` di folder ini. Boleh dipindah ke mana saja, misalnya Applications. Butuh Rust 1.99.
 
-## Sidebar
+Saat dibuka pertama kali, pilih folder konten yang sudah ada, atau clone dari GitHub lewat tombol yang sama.
 
-Episode terbaru di atas, yang paling lama di paling bawah. Warna ikon menunjukkan tahapnya:
+## Settings (⌘,)
 
-| Warna | Tahap |
-|---|---|
-| Abu | Naskah |
-| Merah muda | Butuh suara |
-| Oranye | Butuh layar |
-| Putih | Siap produksi |
-| Kuning | Diproduksi |
-| Hijau | Diunggah |
+![Settings](docs/settings.jpg)
 
-Bar di bawah daftar menghitung tiap tahap. Klik untuk menyaring, klik lagi untuk kembali.
-
-## Bahan
-
-- **Seret** file ke halaman, ke baris Kebutuhan, atau langsung ke episode di sidebar.
-- **Tempel** dengan ⌘V: gambar dari clipboard atau file yang disalin di Finder. Gambar yang ditempel langsung minta nama.
-- Satu suara baru langsung jadi narasi, yang lama pindah ke `input/asli/`. Beberapa suara sekaligus dianggap klip dan masuk `input/asli/`.
-- File yang dilepas di baris Kebutuhan diberi nama sesuai barisnya, lalu barisnya tercentang di `requirement.md`.
-- File asal tidak dipindah, file lama tidak ditimpa, dan yang dibuang masuk ke Trash.
-- Seret gambar langsung dari browser belum bisa. Salin gambarnya, lalu ⌘V.
-
-![Lihat gambar](docs/gambar.jpg)
-
-## Naskah
-
-ElevenLabs, VoiceStudio, Caption, naskah lengkap, dan kebutuhan layar. **Salin** untuk ditempel ke ElevenLabs, **Cek** menjalankan `check_narasi.py`. Kalau file diubah agent saat kamu sedang mengedit, aplikasi bertanya versi mana yang dipakai.
-
-![Naskah](docs/naskah.jpg)
-
-## Produksi
-
-Tombol kuning di kanan bawah selalu langkah berikutnya. Langkahnya memakai skrip `engine/` yang sama dengan agent. Bagian Adegan tetap ditulis Claude: **Salin perintah**, lalu tempel di sesi Claude Code baru. Titik oranye berarti hasilnya lebih lama dari bahannya.
-
-![Produksi](docs/produksi.jpg)
+- **Content folder:** folder repo konten di Mac ini. Bisa diganti kapan saja.
+- **Repository:** alamat repo tujuan pull dan push.
+- **Agent:** Claude. Agent lain ditambah di `src/agent.rs`.
+- **Permission:** `Ask` bertanya sebelum mengubah file atau menjalankan perintah, `Edits` hanya bertanya untuk perintah, `Auto` bekerja sendiri dan langkah berisiko tetap dicek dulu.
+- **Production requirements:** apa yang dibutuhkan untuk membuat video, dengan status "x of y met". Yang berlabel **Optional** (VoiceStudio, Tesseract, data peta) tidak dihitung. Kalau ada yang kurang, tombol salin di barisnya berisi perintah untuk memasangnya.
 
 ## Episode baru
 
-Tombol **+** di atas daftar menjalankan `engine/new_episode.py` dengan nomor berikutnya.
+Klik **+** (⌘N), tulis satu clue, lalu Create. Claude yang memilih nama folder, judul, fitur, dan karakter, lalu menulis naskah, caption, dan daftar layar yang perlu direkam. Setelah itu kamu review, dan permintaan perubahan ditulis di tab Agent episode itu.
 
-![Episode baru](docs/episode-baru.jpg)
+![Episode baru](docs/new-episode.jpg)
+
+Setiap episode punya sesi sendiri. Claude diberi tahu episode mana yang dibahas dan diminta hanya mengubah folder itu; perubahan di `engine/` atau episode lain harus ditanyakan dulu.
+
+## Halaman
+
+| Tab | Isi |
+|---|---|
+| Overview | rangkuman, karakter, dan riwayat perbaikan |
+| Assets | suara, layar, dan daftar kebutuhan |
+| Script | naskah, ElevenLabs, VoiceStudio, caption, kebutuhan |
+| Production | langkah produksi dan video jadi |
+| Agent | yang sedang dikerjakan Claude |
+
+### Overview
+
+Riwayatnya seperti daftar commit di GitHub. Isinya diambil dari `notes.md`, bagian retro di `narasi.md`, dan commit yang menyentuh episode itu. Klik satu baris untuk membaca detailnya.
+
+### Assets
+
+![Assets](docs/assets.jpg)
+
+- **Seret** file ke halaman, ke satu baris kebutuhan, atau ke episode di sidebar. **Tempel** dengan ⌘V.
+- File disalin ke `videos/NN/input/`. File asalnya tidak dipindah, file lama tidak ditimpa, dan yang dibuang masuk ke Trash.
+- File yang dilepas di baris kebutuhan langsung terhubung. Tautannya ditulis di `requirement.md`, jadi agent juga membacanya:
+
+  ```
+  - [x] **1. Beranda** (wajib, beat 2): chip terlihat jelas. Berkas: `input/01_beranda.png`.
+  ```
+
+  Statusnya **Linked** kalau file ada, **File missing** kalau tertulis tapi filenya hilang, dan **Required** atau **Optional** kalau belum diisi.
+- Satu suara baru langsung jadi narasi, yang lama pindah ke `input/asli/`. Beberapa suara sekaligus dianggap klip.
+- Gambar dan video dibuka di dalam aplikasi, dengan play, pause, progres, dan layar penuh.
+- Seret gambar langsung dari browser belum bisa. Salin gambarnya, lalu ⌘V.
+
+![Pemutar video](docs/video.jpg)
+
+### Script
+
+Copy untuk ditempel ke ElevenLabs, Check menjalankan `check_narasi.py`. Kalau file diubah agent saat kamu sedang mengedit, aplikasi bertanya versi mana yang dipakai.
+
+### Production
+
+Tombol kuning selalu langkah berikutnya, memakai skrip `engine/` yang sama dengan agent. Titik oranye berarti hasilnya lebih lama dari bahannya.
+
+![Production](docs/production.jpg)
+
+### Agent
+
+![Agent](docs/agent.jpg)
+
+Setiap langkah tampil saat terjadi: berpikir, membaca, mencari, menjalankan perintah, dan mengubah file. Klik satu langkah untuk melihat output atau diff-nya. Kalau Claude butuh izin, pertanyaannya muncul di bawah. **Always allow** menghentikan pertanyaan itu untuk seterusnya (mode Auto).
+
+![Izin](docs/permission.jpg)
+
+Sesi tersimpan di Mac ini (`~/Library/Application Support/SambasKu Studio/sessions`), tidak ikut ke repo. Setelah aplikasi ditutup, pesan berikutnya melanjutkan sesi yang sama.
+
+## Pull dan push
+
+Baris di bawah daftar episode menunjukkan repo dan jumlah perubahan yang belum dikirim. Pull (⇧⌘L) hanya berjalan kalau tidak menimpa perubahanmu. Push (⇧⌘P) menampilkan apa saja yang berubah, dan hanya yang kamu centang yang dikirim. Tidak pernah force push.
+
+## Warna tahap
+
+| Warna | Tahap |
+|---|---|
+| Abu | Script |
+| Merah muda | Audio, butuh suara |
+| Oranye | Screens, butuh layar |
+| Putih | Ready, siap produksi |
+| Kuning | Video, sudah diproduksi |
+| Hijau | Published, sudah diunggah |
+
+Bar paling bawah menghitung tiap tahap. Klik untuk menyaring.
 
 ## Pintasan
 
@@ -64,17 +112,14 @@ Tombol **+** di atas daftar menjalankan `engine/new_episode.py` dengan nomor ber
 | ⌘F | Cari |
 | ⌘V | Tempel gambar atau file |
 | ⌘S | Simpan teks |
-| ⌘1 ⌘2 ⌘3 | Bahan, Naskah, Produksi |
+| ⌘1 sampai ⌘5 | Pindah tab |
+| ⌘, | Settings |
+| ⇧⌘L, ⇧⌘P | Pull, push |
 | ↑ ↓ | Pindah episode |
-| Esc | Tutup dialog atau gambar |
-
-## Aturan tampilan (masukan Tuan, 2026-12-25)
-
-- Dark saja, tanpa biru. Acuannya [Togok](https://github.com/srctool/togok) dengan abu netral, aksennya kuning SambasKu. Warna lain hanya untuk tahap dan hasil.
-- Compact dan clean. Label sesingkat mungkin, penjelasannya di tooltip.
-- Pakai ikon garis di tab, judul, dan langkah, supaya tidak membosankan.
-- Setiap aksi punya animasi kecil (`src/ui/motion.rs`). Yang berjalan lama tidak digambar di tiap frame, supaya CPU tetap untuk render.
-- Logo horizontal + "Studio" di sidebar, logo portrait untuk tempat lain yang membutuhkannya.
+| ← → | File sebelumnya dan berikutnya |
+| Spasi | Play atau pause |
+| F | Layar penuh |
+| Esc | Tutup |
 
 ## Pengembangan
 
@@ -83,14 +128,20 @@ cargo test
 ```
 
 ```bash
-SAMBASKU_ROOT=/salinan/content_video cargo run -- 25 produksi
+SAMBASKU_ROOT=/salinan/konten SAMBASKU_SETTINGS=/salinan/settings.json cargo run -- 25 production
 ```
 
-`SAMBASKU_ROOT` menunjuk salinan untuk uji coba. Argumennya nomor episode dan halaman (`bahan`, `naskah`, `produksi`).
+Pakai salinan folder konten untuk uji coba. Argumennya nomor episode dan nama tab.
 
 | Kode | Isi |
 |---|---|
-| `src/episode.rs`, `needs.rs`, `assets.rs` | membaca episode dan daftar kebutuhan, memasukkan file |
-| `src/pipeline.rs`, `job.rs` | langkah produksi dan prosesnya |
-| `src/pasteboard.rs`, `media.rs` | clipboard macOS, pratinjau dan pemutar suara |
+| `src/episode.rs`, `needs.rs`, `assets.rs` | episode, daftar kebutuhan, memasukkan file |
+| `src/agent.rs`, `log.rs` | bicara dengan Claude, sesi yang disimpan |
+| `src/history.rs`, `git.rs` | riwayat perbaikan, pull dan push |
+| `src/pipeline.rs`, `job.rs`, `tools.rs` | langkah produksi, prosesnya, dan alat yang dibutuhkan |
+| `src/media.rs`, `pasteboard.rs` | pratinjau, pemutar suara, clipboard |
+| `src/settings.rs`, `text.rs` | setting dan teks tampilan |
 | `src/ui/` | jendela, tema, komponen, animasi |
+| `locales/en.json` | semua teks tampilan; bahasa lain tinggal menambah file dengan kunci yang sama |
+
+Aturan kode dan tampilan ada di [AGENTS.md](AGENTS.md).

@@ -18,7 +18,7 @@ pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
     svg().path(name).size(px(size)).flex_none().text_color(rgb(color))
 }
 
-pub fn button(id: impl Into<ElementId>, label: &'static str, glyph: Option<&'static str>, look: Look) -> Stateful<Div> {
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, glyph: Option<&'static str>, look: Look) -> Stateful<Div> {
     let ink = match look {
         Look::Main => INK,
         Look::Plain => TEXT,
@@ -39,7 +39,7 @@ pub fn button(id: impl Into<ElementId>, label: &'static str, glyph: Option<&'sta
         .whitespace_nowrap()
         .text_color(rgb(ink))
         .children(glyph.map(|g| pop(g, 12., ink)))
-        .child(label);
+        .child(label.into());
     match look {
         Look::Main => base.px(px(12.)).font_weight(FontWeight::SEMIBOLD).bg(rgb(YELLOW)),
         Look::Plain => base.bg(rgb(RAISED)).hover(|s| s.bg(rgb(LINE))),
@@ -62,11 +62,13 @@ pub fn pill(id: &'static str, glyph: &'static str, label: &'static str, on: bool
         .text_size(px(12.))
         .text_color(rgb(if on { TEXT } else { DIM }))
         .map(|d| if on { d.bg(rgb(ACTIVE)) } else { d.hover(|s| s.text_color(rgb(TEXT))) })
-        .child(if on { pop(glyph, 13., YELLOW).into_any_element() } else { icon(glyph, 13., DIM).into_any_element() })
+        .children((!glyph.is_empty()).then(|| {
+            if on { pop(glyph, 13., YELLOW).into_any_element() } else { icon(glyph, 13., DIM).into_any_element() }
+        }))
         .child(label)
 }
 
-pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, tip: &'static str) -> Stateful<Div> {
+pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str, tip: impl Into<SharedString>) -> Stateful<Div> {
     let id = id.into();
     div()
         .id(id.clone())
@@ -135,6 +137,32 @@ pub fn checkbox(done: bool) -> Div {
         .border_1()
         .border_color(rgb(if done { YELLOW } else { DIM }))
         .when(done, |d| d.bg(rgb(YELLOW)).child(pop("check", 11., INK)))
+}
+
+/// A short fact on a soft background: a version, a commit hash, a count.
+pub fn chip(text: impl Into<SharedString>) -> Div {
+    div().flex_none().px(px(5.)).rounded(px(4.)).bg(rgb(ACTIVE)).text_size(px(10.5)).line_height(px(16.)).text_color(rgb(DIM)).child(text.into())
+}
+
+/// The arrow of something that opens; it points down when it is open.
+pub fn arrow(open: bool) -> Div {
+    pop(if open { "down" } else { "right" }, 11., DIM)
+}
+
+/// A block of code or output with its own scrolling.
+pub fn code_block(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .max_h(px(260.))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(6.))
+        .bg(rgb(SIDE))
+        .font_family(CODE)
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .text_color(rgb(DIM))
 }
 
 /// The bar under a page: what is going on at the left, what to do at the right.

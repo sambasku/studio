@@ -39,17 +39,3 @@ pub fn spinner(size: f32, started: Instant) -> impl IntoElement {
     let turn = (started.elapsed().as_millis() / SPIN.as_millis() % 12) as f32 / 12.;
     icon("spin", size, YELLOW).with_transformation(Transformation::rotate(percentage(turn)))
 }
-
-/// Three bars that dance while a sound plays.
-pub fn equalizer() -> impl IntoElement {
-    div().h(px(12.)).flex().flex_none().items_center().gap(px(2.)).with_animation(
-        "equalizer",
-        Animation::new(Duration::from_millis(1100)).repeat(),
-        |e, t| {
-            e.children([(0., 2.), (0.35, 3.), (0.7, 2.)].map(|(shift, speed)| {
-                let wave = ((t * speed + shift) * std::f32::consts::TAU).sin();
-                div().w(px(2.)).h(px(7. + 4. * wave)).rounded_full().bg(rgb(YELLOW))
-            }))
-        },
-    )
-}

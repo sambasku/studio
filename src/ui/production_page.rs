@@ -1,10 +1,9 @@
-//! Produksi: the steps from narration to captioned video, their results, and the log of the running command.
+//! Production: the steps from narration to captioned video, their results, and the log of the running command.
 use super::theme::*;
 use super::widgets::*;
 use super::*;
 use studio::pipeline::{FILM, State, VOICE};
-
-const SCENES: &str = "Adegan ditulis Claude, bukan tombol. Salin perintahnya, lalu tempel di sesi Claude Code baru.";
+use studio::text::{fill, tr};
 
 impl Studio {
     pub(super) fn production_page(&mut self, ep: &Episode, cx: &mut Context<Self>) -> AnyElement {
@@ -21,35 +20,33 @@ impl Studio {
 
         // the footer always offers the one thing to do next
         let (status, tip, next) = if let Some(j) = &self.job {
-            let stop = button("stop-job", "Hentikan", Some("stop"), Look::Plain)
+            let stop = button("stop-job", tr("job.stop"), Some("stop"), Look::Plain)
                 .click(cx.listener(|s, _, window, cx| s.stop_job(window, cx)));
             // the log has the same button
-            (format!("{} berjalan", j.step.title()), j.ep.clone(), (!self.log_open).then_some(stop))
+            (fill("job.running", &[("step", j.step.title())]), j.ep.clone(), (!self.log_open).then_some(stop))
         } else if ep.published && ep.video.is_none() {
             // made again only when someone asks for it, with the buttons in the list
-            ("Sudah diunggah".into(), String::new(), None)
+            (tr("stage.published").into(), String::new(), None)
         } else if let State::Blocked(why) = voice[0].1 {
-            (why.to_string(), "Masukkan atau pilih suaranya di tab Bahan.".into(), None)
+            (why.to_string(), tr("next.audio.tip").into(), None)
         } else if !voice_done {
-            let go = button("go-voice", "Siapkan suara", Some("play"), Look::Main)
+            let go = button("go-voice", tr("next.voice.go"), Some("play"), Look::Main)
                 .click(cx.listener(move |s, _, window, cx| s.run_steps(voice_steps.clone(), window, cx)));
-            ("Berikutnya: suara".into(), "Jeda dirapatkan, lalu waktu tiap kata dicatat.".into(), Some(go))
+            (tr("next.voice").into(), tr("next.voice.tip").into(), Some(go))
         } else if !scenes {
-            let prompt = pipeline::agent_prompt(ep);
-            let copy = self
-                .copy_button("prompt", "Salin perintah", Look::Main)
-                .tip(SCENES)
-                .click(cx.listener(move |s, _, _, cx| s.copy("prompt", prompt.clone(), cx)));
-            ("Berikutnya: adegan".into(), SCENES.into(), Some(copy))
+            let go = button("go-scenes", fill("next.scenes.go", &[("agent", self.settings.agent.name)]), Some("spark"), Look::Main)
+                .tip(tr("scenes.tip"))
+                .click_if(self.agent_program.is_some(), cx.listener(|s, _, window, cx| s.start_task(Task::Produce, window, cx)));
+            (tr("next.scenes").into(), tr("scenes.tip").into(), Some(go))
         } else if film_open && !film_done {
-            let go = button("go-film", "Buat video", Some("play"), Look::Main)
+            let go = button("go-film", tr("next.video.go"), Some("play"), Look::Main)
                 .click(cx.listener(move |s, _, window, cx| s.run_steps(film_steps.clone(), window, cx)));
-            ("Berikutnya: video".into(), "Dicek, dirender, digabung, lalu diberi caption.".into(), Some(go))
+            (tr("next.video").into(), tr("next.video.tip").into(), Some(go))
         } else if let Some(v) = ep.video.clone() {
             let name = v.name.clone();
-            let watch = button("watch", "Putar", Some("play"), Look::Main)
-                .click(move |_, _, cx| cx.open_with_system(&v.path));
-            ("Video siap".into(), name, Some(watch))
+            let watch = button("watch", tr("play"), Some("play"), Look::Main)
+                .click(cx.listener(move |s, _, window, cx| s.view_file(v.path.clone(), window, cx)));
+            (tr("next.ready").into(), name, Some(watch))
         } else {
             (String::new(), String::new(), None)
         };
@@ -77,31 +74,31 @@ impl Studio {
                             .flex()
                             .flex_col()
                             .gap(px(14.))
-                            .child(self.group("wave", "Suara", &voice, voice_open && idle, cx))
+                            .child(self.group("wave", "voice", tr("group.voice"), &voice, voice_open && idle, cx))
                             .child(self.scene_group(ep, scenes, cx))
-                            .child(self.group("clapper", "Video", &film, film_open && idle, cx)),
+                            .child(self.group("clapper", "video", tr("group.video"), &film, film_open && idle, cx)),
                     )
-                    .child(self.result_section(ep)),
-                SharedString::from(format!("produksi-{}", ep.id)),
+                    .child(self.result_section(ep, cx)),
+                SharedString::from(format!("production-{}", ep.id)),
                 6.,
             ))
             .child(footer(status, tip).children(next))
             .into_any_element()
     }
 
-    /// The one part an agent does; it only hands over the prompt.
+    /// The one part an agent does: here, or somewhere else with the copied prompt.
     fn scene_group(&self, ep: &Episode, scenes: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let prompt = pipeline::agent_prompt(ep);
+        let prompt = studio::agent::produce_prompt(ep);
         let (state, text) =
-            if scenes { (State::Done, "Sudah ditulis") } else { (State::Ready, "Belum ditulis") };
+            if scenes { (State::Done, tr("scenes.written")) } else { (State::Ready, tr("scenes.unwritten")) };
         div()
             .flex()
             .flex_col()
             .child(
-                div().h(px(24.)).flex().items_center().justify_between().child(heading("spark", "Adegan", SCENES)).child(
-                    self.copy_button("copy-prompt", "Salin perintah", Look::Quiet)
+                div().h(px(24.)).flex().items_center().justify_between().child(heading("spark", tr("group.scenes"), tr("scenes.tip"))).child(
+                    self.copy_button("copy-prompt", tr("scenes.copy"), Look::Quiet)
                         .mr(px(-8.))
-                        .tip(SCENES)
+                        .tip(tr("scenes.copy.tip"))
                         .click(cx.listener(move |s, _, _, cx| s.copy("copy-prompt", prompt.clone(), cx))),
                 ),
             )
@@ -113,6 +110,7 @@ impl Studio {
     fn group(
         &self,
         glyph: &'static str,
+        id: &'static str,
         title: &'static str,
         steps: &[(Step, State)],
         open: bool,
@@ -133,9 +131,9 @@ impl Studio {
             .flex_col()
             .child(
                 div().h(px(24.)).flex().items_center().justify_between().child(heading(glyph, title, "")).child(
-                    button(SharedString::from(format!("all-{title}")), "Semua", Some("play"), Look::Quiet)
+                    button(SharedString::from(format!("all-{id}")), tr("group.all"), Some("play"), Look::Quiet)
                         .mr(px(-8.))
-                        .tip("Jalankan berurutan. Yang sudah selesai dilewati.")
+                        .tip(tr("group.all.tip"))
                         .click_if(open, cx.listener(move |s, _, window, cx| s.run_steps(all.clone(), window, cx))),
                 ),
             )
@@ -151,10 +149,10 @@ impl Studio {
         let check = matches!(step, Step::Hook | Step::Marks);
         let done = *state == State::Done || (check && last == Some(true) && *state == State::Ready);
         let (text, color) = match (state, last) {
-            _ if running => ("Berjalan".to_string(), YELLOW),
+            _ if running => (tr("job.now").to_string(), YELLOW),
             (State::Blocked(_), _) if repeated => (String::new(), DIM),
             (State::Blocked(why), _) => (why.to_string(), DIM),
-            (_, Some(false)) => ("Gagal, lihat log".into(), RED),
+            (_, Some(false)) => (tr("job.see_log").into(), RED),
             (State::Stale(why), _) => (why.to_string(), ORANGE),
             _ => (String::new(), DIM),
         };
@@ -176,9 +174,9 @@ impl Studio {
             )
             .child(note(text).text_color(rgb(color)).flex_1().min_w_0())
             .child(if running {
-                icon_button("stop", "stop", "Hentikan").click(cx.listener(|s, _, window, cx| s.stop_job(window, cx)))
+                icon_button("stop", "stop", tr("job.stop")).click(cx.listener(|s, _, window, cx| s.stop_job(window, cx)))
             } else {
-                let (glyph, tip) = if done { ("redo", "Ulangi") } else { ("play", "Jalankan") };
+                let (glyph, tip) = if done { ("redo", tr("job.again")) } else { ("play", tr("job.run")) };
                 icon_button("run", glyph, tip).click_if(
                     !blocked && self.job.is_none(),
                     cx.listener(move |s, _, window, cx| s.run_one(step, window, cx)),
@@ -186,7 +184,7 @@ impl Studio {
             })
     }
 
-    fn result_section(&self, ep: &Episode) -> impl IntoElement + use<> {
+    fn result_section(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let cover = ep.cover.as_ref().and_then(|c| self.thumbs.get(&stamp(c)).cloned());
         let video = ep.video.clone();
         let file = ep.video.as_ref().or(ep.cover.as_ref()).cloned();
@@ -196,9 +194,12 @@ impl Studio {
             .flex_none()
             .flex_col()
             .gap(px(6.))
-            .child(div().h(px(24.)).flex().items_center().child(heading("film", "Hasil", "")))
+            .child(div().h(px(24.)).flex().items_center().child(heading("film", tr("group.result"), "")))
             .child(
                 div()
+                    .id("result")
+                    .debug_selector(|| "result".into())
+                    .relative()
                     .w_full()
                     .h(px(160. * 16. / 9.))
                     .rounded(px(8.))
@@ -213,28 +214,33 @@ impl Studio {
                         Some(c) => {
                             d.child(fade(img(c).size_full().rounded(px(7.)).object_fit(ObjectFit::Contain), "cover"))
                         }
-                        None => d.flex_col().gap(px(6.)).child(icon("film", 18., LINE)).child(note("Belum ada")),
+                        None => d.flex_col().gap(px(6.)).child(icon("film", 18., LINE)).child(note(tr("result.none"))),
+                    })
+                    .when(video.is_some(), |d| d.child(assets_page::play_mark(40.)))
+                    .when_some(file.clone(), |d, f| {
+                        d.hover(|s| s.border_color(rgb(DIM)))
+                            .click(cx.listener(move |s, _, window, cx| s.view_file(f.path.clone(), window, cx)))
                     }),
             )
             .children(file.as_ref().map(|f| {
                 div().id("result-name").tip(f.name.clone()).child(div().one_line().text_size(px(12.)).child(f.name.clone()))
             }))
             .when(file.is_some() && video.is_none(), |d| {
-                d.child(note(if ep.published { "Video sudah dibersihkan" } else { "Baru cover" }))
+                d.child(note(if ep.published { tr("result.cleaned") } else { tr("result.cover_only") }))
             })
             .children(file.map(|f| {
                 let playable = video.is_some();
-                let (open, show) = (f.path.clone(), f.path);
+                let show = f.path.clone();
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        button("open-result", if playable { "Putar" } else { "Lihat cover" }, None, Look::Plain)
-                            .click(move |_, _, cx| cx.open_with_system(&open)),
+                        button("open-result", if playable { tr("play") } else { tr("result.see_cover") }, None, Look::Plain)
+                            .click(cx.listener(move |s, _, window, cx| s.view_file(f.path.clone(), window, cx))),
                     )
                     .child(
-                        icon_button("show-result", "folder", "Tampilkan di Finder")
+                        icon_button("show-result", "folder", tr("show_in_finder"))
                             .click(move |_, _, cx| cx.reveal_path(&show)),
                     )
             }))
@@ -243,12 +249,11 @@ impl Studio {
     /// The output of the running or last command, under every page.
     pub(super) fn log_panel(&self, cx: &mut Context<Self>) -> AnimationElement<Div> {
         let head = match &self.job {
-            Some(j) => format!(
-                "{} di {}, {}",
-                j.step.title(),
-                j.ep,
-                studio::media::clock(j.started.elapsed().as_secs_f64())
-            ),
+            Some(j) => fill("job.head", &[
+                ("step", j.step.title()),
+                ("episode", &j.ep),
+                ("time", &studio::media::clock(j.started.elapsed().as_secs_f64())),
+            ]),
             None => self.log_title.clone(),
         };
         let panel = div()
@@ -268,16 +273,16 @@ impl Studio {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().one_line().text_size(px(12.)).child(head))
-                    .child(self.copy_button("copy-log", "Salin", Look::Quiet).click(cx.listener(|s, _, _, cx| {
+                    .child(self.copy_button("copy-log", tr("copy"), Look::Quiet).click(cx.listener(|s, _, _, cx| {
                         let text = s.log.iter().map(|l| l.as_ref()).collect::<Vec<_>>().join("\n");
                         s.copy("copy-log", text, cx);
                     })))
                     .child(if self.job.is_some() {
-                        button("stop-log", "Hentikan", Some("stop"), Look::Plain)
+                        button("stop-log", tr("job.stop"), Some("stop"), Look::Plain)
                             .click(cx.listener(|s, _, window, cx| s.stop_job(window, cx)))
                             .into_any_element()
                     } else {
-                        icon_button("close-log", "close", "Tutup log")
+                        icon_button("close-log", "close", tr("job.close_log"))
                             .click(cx.listener(|s, _, _, cx| {
                                 s.log_open = false;
                                 cx.notify();

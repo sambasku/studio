@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use studio::episode::{self, Episode, Place, Stage};
 use studio::pipeline::{self, State, Step};
+use studio::text::tr;
 use studio::{assets, job, needs};
 
 const NEEDS: &str = "# Requirement\n\n- [ ] **1. Tab Eksplorasi, ubin \"Acara\"** (wajib, beat 2): ubin terlihat jelas.\n\
@@ -54,7 +55,7 @@ fn oldest_episode_is_last() {
 fn checklist_is_read_and_ticked_without_touching_other_lines() {
     let t = tempfile::tempdir().unwrap();
     let dir = new_episode(t.path(), "27_acara");
-    let list = needs::parse(NEEDS);
+    let list = needs::parse(NEEDS, &[]);
     assert_eq!(list.len(), 4);
     assert_eq!(list[0].file_stem(), "01_tab_eksplorasi_ubin_acara");
     assert_eq!((list[0].required, list[0].done, list[0].detail.as_str()), (true, false, "ubin terlihat jelas."));
@@ -109,11 +110,11 @@ fn screens_are_never_overwritten_and_copies_are_skipped() {
     let dir = new_episode(t.path(), "27_acara");
     let first = drop_file(t.path(), "home.png", "satu");
     assets::import(&dir, std::slice::from_ref(&first), None);
-    assert_eq!(assets::import(&dir, &[first], None).same, ["home.png"]);
+    assert_eq!(assets::import(&dir, &[first], None).same, [dir.join("input/home.png")]);
     let other = drop_file(t.path(), "lain/home.png", "dua");
     let r = assets::import(&dir, &[other, drop_file(t.path(), "catatan.pdf", "x")], None);
     assert_eq!(r.added, [dir.join("input/home_2.png")]);
-    assert_eq!(r.failed, [("catatan.pdf".to_string(), "format .pdf belum didukung".to_string())]);
+    assert_eq!(r.failed, [("catatan.pdf".to_string(), "format .pdf is not supported".to_string())]);
     assert_eq!(fs::read_to_string(dir.join("input/home.png")).unwrap(), "satu");
     assert!(!fs::read_dir(dir.join("input")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
 }
@@ -122,7 +123,7 @@ fn screens_are_never_overwritten_and_copies_are_skipped() {
 fn a_screen_dropped_on_a_checklist_item_takes_its_name() {
     let t = tempfile::tempdir().unwrap();
     let dir = new_episode(t.path(), "27_acara");
-    let stem = needs::parse(NEEDS)[0].file_stem();
+    let stem = needs::parse(NEEDS, &[])[0].file_stem();
     let r = assets::import(&dir, &[drop_file(t.path(), "IMG_0021.PNG", "x")], Some(&stem));
     assert_eq!(r.added, [dir.join("input/01_tab_eksplorasi_ubin_acara.png")]);
 }
@@ -131,7 +132,7 @@ fn a_screen_dropped_on_a_checklist_item_takes_its_name() {
 fn a_pasted_tiff_becomes_a_png() {
     let t = tempfile::tempdir().unwrap();
     let dir = new_episode(t.path(), "27_acara");
-    let logo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../asset_library/logo/logo_full.png");
+    let logo = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/logo_portrait.png");
     let tiff = t.path().join("x.tiff");
     let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "tiff"]).arg(logo).arg("--out").arg(&tiff).output();
     assert!(made.unwrap().status.success());
@@ -174,19 +175,19 @@ fn uploaded_mark_keeps_other_metadata() {
 fn steps_open_one_after_another() {
     let t = tempfile::tempdir().unwrap();
     let dir = new_episode(t.path(), "27_acara");
-    assert_eq!(Step::Tighten.state(&load(&dir)), State::Blocked("Belum ada suara"));
+    assert_eq!(Step::Tighten.state(&load(&dir)), State::Blocked(tr("blocked.no_audio")));
     assets::import(&dir, &[drop_file(t.path(), "suara.mp3", "x")], None);
     assert_eq!(Step::Tighten.state(&load(&dir)), State::Ready);
     fs::rename(dir.join("input/suara.mp3"), dir.join("input/suara_rapat.wav")).unwrap();
     age(&dir.join("input/suara_rapat.wav"), 100);
     let ep = load(&dir);
     assert_eq!((Step::Tighten.state(&ep), Step::Transcribe.state(&ep)), (State::Done, State::Ready));
-    assert_eq!(Step::Render.state(&ep), State::Blocked("Siapkan suaranya dulu"));
+    assert_eq!(Step::Render.state(&ep), State::Blocked(tr("blocked.voice")));
 
     let work = dir.join("work");
     fs::write(work.join("pauses.json"), "[]").unwrap();
     assert_eq!(Step::Pauses.state(&ep), State::Done);
-    assert_eq!(Step::Render.state(&ep), State::Blocked("Adegannya belum ditulis"));
+    assert_eq!(Step::Render.state(&ep), State::Blocked(tr("blocked.scenes")));
     fs::write(work.join("targets.json"), "[]").unwrap();
     fs::write(work.join("scripts/render_video.py"), "").unwrap();
     age(&work.join("targets.json"), 50);
@@ -203,7 +204,7 @@ fn steps_open_one_after_another() {
     assert_eq!(Step::Assemble.state(&ep), State::Ready);
     fs::write(work.join("SambasKu Acara v1.mp4"), "").unwrap();
     assert_eq!(Step::Assemble.state(&ep), State::Done);
-    assert_eq!(Step::Captions.state(&ep), State::Blocked("work/script.txt belum ada"));
+    assert_eq!(Step::Captions.state(&ep), State::Blocked(tr("blocked.script_txt")));
 
     fs::write(work.join("scripts/render_video.py"), "baru").unwrap();
     assert!(matches!(Step::Render.state(&ep), State::Stale(_)));
@@ -249,4 +250,193 @@ fn a_job_reports_its_lines_and_stops_with_its_children() {
     drop(run);
     block_on(rx.collect::<Vec<_>>());
     assert!(start.elapsed() < Duration::from_secs(5), "a child kept the job open");
+}
+
+#[test]
+fn a_file_is_linked_to_its_checklist_item_and_back() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = new_episode(t.path(), "27_acara");
+    let file = dir.join("requirement.md");
+    let text = || fs::read_to_string(&file).unwrap();
+    for name in ["a.png", "b.mp4"] {
+        fs::write(dir.join("input").join(name), "x").unwrap();
+    }
+    let link = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        needs::link(&file, &load(&dir).needs[0].line, &names).unwrap()
+    };
+    assert!(link(&["a.png"]) && link(&["b.mp4", "a.png"]));
+    let line = "- [x] **1. Tab Eksplorasi, ubin \"Acara\"** (wajib, beat 2): ubin terlihat jelas. Berkas: `input/a.png`, `input/b.mp4`.\n";
+    assert!(text().contains(line), "{}", text());
+    let need = &load(&dir).needs[0];
+    let linked: Vec<_> = need.links.iter().map(|l| (l.name.as_str(), l.file.is_some(), l.ours)).collect();
+    assert_eq!(linked, [("a.png", true, true), ("b.mp4", true, true)]);
+    assert_eq!(need.detail, "ubin terlihat jelas.", "the list of files is not part of the instruction");
+
+    // a renamed file keeps its link, a deleted one is reported as missing
+    assets::rename(&dir, &dir.join("input/a.png"), "tab eksplorasi").unwrap();
+    assert_eq!(load(&dir).needs[0].links[0].name, "tab_eksplorasi.png");
+    fs::remove_file(dir.join("input/b.mp4")).unwrap();
+    assert!(load(&dir).needs[0].links[1].file.is_none());
+
+    for name in ["b.mp4", "tab_eksplorasi.png"] {
+        assert!(load(&dir).needs[0].done);
+        assert!(needs::unlink(&file, &load(&dir).needs[0].line, name).unwrap());
+    }
+    assert_eq!(text(), NEEDS, "the item is open again and exactly as it was");
+}
+
+#[test]
+fn a_file_an_agent_named_in_the_checklist_counts_as_its_link() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = new_episode(t.path(), "27_acara");
+    fs::write(dir.join("input/form.png"), "x").unwrap();
+    let list = "- [x] **1. Form** (wajib): sudah ada di `input/form.png`, contoh nama `lain.png`.\n- [x] **2. Peta**: `input/hilang.jpg`.\n";
+    fs::write(dir.join("requirement.md"), list).unwrap();
+    let found: Vec<Vec<_>> =
+        load(&dir).needs.iter().map(|n| n.links.iter().map(|l| (l.name.clone(), l.file.is_some(), l.ours)).collect()).collect();
+    assert_eq!(found, [vec![("form.png".to_string(), true, false)], vec![("hilang.jpg".to_string(), false, false)]]);
+}
+
+#[test]
+fn the_script_says_who_appears_and_what_it_is_about() {
+    use episode::Part::*;
+    let t = tempfile::tempdir().unwrap();
+    let dir = new_episode(t.path(), "27_acara");
+    for name in ["gufron", "baim", "napi", "rino"] {
+        fs::create_dir_all(t.path().join("asset_library/sprites").join(name)).unwrap();
+    }
+    let voices = "Mamaguf: Halo.\nBaim: Eh?\n[whispers] Catatan: bukan orang\nGufron: Ini dia.\nRino: Hadir!\n";
+    fs::write(dir.join("elevenlabs.txt"), voices).unwrap();
+    let cast = |script: &str| {
+        fs::write(dir.join("narasi.md"), script).unwrap();
+        load(&dir).cast.into_iter().map(|r| (r.name, r.part, r.note, r.lines)).collect::<Vec<_>>()
+    };
+    let who = |name: &str, part, note: &str, lines| (name.to_string(), part, note.to_string(), lines);
+
+    let full = "---\njudul: \"Acara\"\nfitur: \"Cari acara, lalu simpan\"\ntanggal: 2026-12-24\ndurasi_detik: 76.1 (one take)\npresenter: gufron\n\
+        lawan: baim\npemeran: gufron (presenter), baim (lawan bicara: bingung, lalu paham), rino (lewat); tiga suara\n---\n";
+    let expected =
+        [who("gufron", Presenter, "", 2), who("baim", Partner, "bingung, lalu paham", 1), who("rino", Supporting, "lewat", 1)];
+    assert_eq!(cast(full), expected);
+    let ep = load(&dir);
+    assert_eq!((ep.about.as_deref(), ep.seconds), (Some("Cari acara, lalu simpan"), Some(76.1)));
+    assert_eq!(ep.date.map(studio::text::day).as_deref(), Some("Dec 24, 2026"));
+
+    // older scripts name fewer people, or nobody
+    assert_eq!(cast("---\npresenter: gufron\nlawan: baim, napi\n---\n").len(), 3);
+    let spoken: Vec<String> = cast("---\njudul: x\n---\n").into_iter().map(|c| c.0).collect();
+    assert_eq!(spoken, ["gufron", "baim", "rino"]);
+}
+
+#[test]
+fn settings_survive_a_restart_and_a_broken_file() {
+    use studio::agent::Mode;
+    use studio::settings::Settings;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("baru/settings.json");
+    let mut s = Settings::load(file.clone());
+    assert_eq!((s.content.clone(), s.agent.id, s.mode), (None, "claude", Mode::Ask));
+    s.content = Some(t.path().join("isi"));
+    s.mode = Mode::Edits;
+    s.save().unwrap();
+    let mut s = Settings::load(file.clone());
+    assert_eq!(s.mode, Mode::Edits);
+    assert_eq!(s.root(), None, "a folder without the engine is not opened");
+    fs::create_dir_all(t.path().join("isi/engine")).unwrap();
+    fs::create_dir_all(t.path().join("isi/videos")).unwrap();
+    fs::write(t.path().join("isi/engine/config.py"), "").unwrap();
+    assert_eq!(s.root(), Some(t.path().join("isi")));
+    fs::write(&file, "{rusak").unwrap();
+    s = Settings::load(file);
+    assert_eq!((s.content, s.mode), (None, Mode::Ask));
+}
+
+/// A sound can be opened, moved in and paused without a speaker being used.
+#[test]
+fn the_player_knows_where_it_is() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("sunyi.wav");
+    let (rate, seconds) = (8000u32, 4u32);
+    let data = rate * seconds;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(rate.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend(b"\x01\0\x08\0data");
+    wav.extend(data.to_le_bytes());
+    wav.resize(wav.len() + data as usize, 128);
+    fs::write(&file, wav).unwrap();
+
+    let mut p = studio::media::Player::open(&file).unwrap();
+    assert!((p.length - 4.).abs() < 0.01);
+    p.seek(0.5);
+    assert!((p.position() - 2.).abs() < 0.05, "{}", p.position());
+    assert!(p.paused && !p.finished(), "it waits until it is played");
+    p.seek(9.);
+    assert!(p.position() < 4.);
+    fs::write(&file, "bukan suara").unwrap();
+    assert!(studio::media::Player::open(&file).is_none());
+}
+
+/// Every text the code asks for exists, and nothing in the file is left over.
+#[test]
+fn texts_and_code_agree() {
+    fn sources(dir: &Path, all: &mut String) {
+        for f in fs::read_dir(dir).unwrap().flatten().map(|f| f.path()) {
+            if f.is_dir() {
+                sources(&f, all);
+            } else if !f.ends_with("tests.rs") {
+                *all += &fs::read_to_string(f).unwrap();
+            }
+        }
+    }
+    let mut code = String::new();
+    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut code);
+    let names: Vec<&str> = studio::text::names().collect();
+    let unused: Vec<_> = names.iter().filter(|n| !code.contains(&format!("\"{n}\""))).collect();
+    assert!(unused.is_empty(), "{unused:?}");
+    let calls = ["tr(", "fill(", "count("].iter().flat_map(|call| code.match_indices(call).map(|(at, c)| (at, at + c.len())));
+    // "from_str(" ends the same way
+    let calls = calls.filter(|(at, _)| !code[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+    let asked = calls.filter_map(|(_, end)| code[end..].trim_start().strip_prefix('"')?.split('"').next());
+    let missing: Vec<_> = asked.filter(|n| !names.contains(n)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    for name in names {
+        assert!(!tr(name).contains(['\u{2013}', '\u{2014}']), "{name} has a long dash");
+    }
+}
+
+#[test]
+fn the_production_requirements_say_what_is_missing() {
+    use studio::tools::{self, Check};
+    let t = tempfile::tempdir().unwrap();
+    let agent = studio::agent::by_id("claude");
+    let find = |all: &[Check], name: &str| all.iter().find(|c| c.name == name).unwrap().clone();
+    let all = tools::check(t.path(), agent);
+    let python = find(&all, tr("setup.python"));
+    assert!(!python.ok && python.required && python.fix.unwrap().contains(".venv-video"));
+    assert_eq!(find(&all, tr("setup.music")).detail, tr("setup.music.none"));
+    let map = find(&all, tr("setup.map"));
+    assert!(!map.ok && !map.required && !find(&all, "VoiceStudio").required);
+    let (met, needed) = tools::ready(&all);
+    assert!(met < needed && needed == all.iter().filter(|c| c.required).count());
+
+    for (path, body) in [
+        ("asset_library/backsound/a.mp3", ""),
+        ("engine/geo/kabupaten_kalbar.geojson", "{}"),
+        ("engine/geo/kecamatan_sambas.geojson", "{}"),
+        // a Python without one of the packages, as `find_spec` would report it
+        (".venv-video/bin/python", "#!/bin/sh\n[ \"$1\" = -c ] && echo skia || echo Python 3.9.6\n"),
+    ] {
+        let to = t.path().join(path);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(&to, body).unwrap();
+        fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let all = tools::check(t.path(), agent);
+    assert_eq!(find(&all, tr("setup.python")).detail, "skia missing");
+    assert!(find(&all, tr("setup.music")).ok && find(&all, tr("setup.map")).ok);
+    assert!(find(&all, tr("setup.music")).fix.is_none());
 }

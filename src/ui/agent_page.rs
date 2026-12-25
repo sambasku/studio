@@ -1,0 +1,610 @@
+//! Agent: the agent at work on this episode, step by step, with its questions and a place to answer.
+use super::theme::*;
+use super::widgets::*;
+use super::*;
+use gpui_component::text::{TextView, TextViewStyle};
+use studio::agent::{Ask, Item, Mark, Mode, Session, Sort, Tool, Work};
+use studio::log::Log;
+use studio::media::clock;
+use studio::text::{fill, tr};
+
+/// One episode's session. The program stays open between turns, because commands it left running report to it.
+pub struct Live {
+    pub session: Session,
+    pub run: Option<job::Running>,
+    pub log: Log,
+    list: ListState,
+    /// opened tools
+    open: HashSet<usize>,
+    /// what was picked for each question that is waiting
+    picked: Vec<String>,
+    since: Instant,
+    /// which program it is, whatever the episode is called by now
+    turn: usize,
+}
+
+impl Live {
+    fn new(session: Session, log: Log) -> Self {
+        let list = ListState::new(session.items.len(), ListAlignment::Bottom, px(400.));
+        Self { session, run: None, log, list, open: HashSet::new(), picked: vec![], since: Instant::now(), turn: 0 }
+    }
+
+    /// What the episode was made from: the first thing that was said.
+    pub fn clue(&self) -> &str {
+        match self.session.items.first() {
+            Some(Item::Asked(text)) => text,
+            _ => "",
+        }
+    }
+
+    /// Since when it has been busy.
+    pub fn working(&self) -> Option<Instant> {
+        self.session.busy.then_some(self.since)
+    }
+
+    /// Tell the list about new items.
+    fn count(&self) {
+        let (old, new) = (self.list.item_count(), self.session.items.len());
+        if new > old {
+            self.list.splice(old..old, new - old);
+        }
+    }
+
+    fn send(&mut self, line: String) {
+        if let Some(run) = &mut self.run {
+            // a closed program reports its own end
+            let _ = run.say(&line);
+        }
+        self.count();
+    }
+}
+
+/// What the agent can be asked to do with one click.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Task {
+    Write,
+    Produce,
+    Improve,
+}
+
+impl Studio {
+    pub(super) fn agent_busy(&self) -> bool {
+        self.agents.values().any(|l| l.session.busy)
+    }
+
+    /// Start with an empty session for this episode; the files it made stay.
+    pub(super) fn new_live(&mut self, id: &str) {
+        let Some(root) = &self.root else { return };
+        let log = Log::new(self.settings.home(), root, id);
+        log.clear();
+        self.agents.insert(id.into(), Live::new(Session::default(), log));
+    }
+
+    /// The sessions of the last time.
+    pub(super) fn load_agents(&mut self) {
+        let Some(root) = &self.root else { return };
+        for id in Log::all(self.settings.home(), root) {
+            let log = Log::new(self.settings.home(), root, &id);
+            let session = log.load();
+            if !session.items.is_empty() {
+                self.agents.insert(id, Live::new(session, log));
+            }
+        }
+    }
+
+    pub(super) fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ep) = self.current() else { return };
+        let (shown, prompt) = match task {
+            Task::Write => (tr("task.write"), studio::agent::write_prompt(ep)),
+            Task::Produce => (tr("task.produce"), studio::agent::produce_prompt(ep)),
+            Task::Improve => (tr("task.improve"), studio::agent::improve_prompt(ep)),
+        };
+        self.ask_agent(shown, prompt, window, cx);
+    }
+
+    /// Send a message to the agent of the selected episode, starting or continuing its session. The feed says `shown`.
+    pub(super) fn ask_agent(&mut self, shown: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        // it reads the files, not the editor
+        if text.trim().is_empty() || !self.save(window, cx) {
+            return;
+        }
+        let (Some(id), Some(root)) = (self.selected.clone(), self.root.clone()) else { return };
+        self.tab = Tab::Agent;
+        let agent = self.settings.agent;
+        if !self.agents.contains_key(&id) {
+            self.new_live(&id);
+        }
+        let live = self.agents.get_mut(&id).expect("added above");
+        if live.run.is_none() {
+            let Some(program) = self.agent_program.clone() else {
+                return self.tell(fill("agent.missing", &[("agent", agent.name)]), true, window, cx);
+            };
+            let cmd = agent.command(program, &root, &id, self.settings.mode, live.session.id.as_deref());
+            let (run, mut events) = match job::talk(&cmd) {
+                Ok(r) => r,
+                Err(e) => return self.tell(fill("agent.failed", &[("agent", agent.name), ("why", &e.to_string())]), true, window, cx),
+            };
+            live.run = Some(run);
+            self.turns += 1;
+            live.turn = self.turns;
+            let turn = live.turn;
+            cx.spawn_in(window, async move |this, cx| {
+                use futures::StreamExt as _;
+                while let Some(event) = events.next().await {
+                    let more = this.update_in(cx, |s, window, cx| {
+                        let Some((ep, live)) = s.agents.iter_mut().find(|(_, l)| l.turn == turn) else { return false };
+                        let worked = live.session.busy;
+                        let changed = match event {
+                            job::Event::Line(line) => {
+                                live.log.add(&line);
+                                live.session.read(&line)
+                            }
+                            job::Event::End(_) => {
+                                live.session.closed();
+                                live.run = None;
+                                true
+                            }
+                        };
+                        live.count();
+                        let (busy, on) = (live.session.busy, live.run.is_some());
+                        let done = worked && matches!(live.session.items.last(), Some(Item::Ended { ok: true, .. }));
+                        if done && (s.tab != Tab::Agent || s.selected.as_ref() != Some(ep)) {
+                            let text = fill("agent.ready", &[("episode", ep)]);
+                            s.tell(text, false, window, cx);
+                        }
+                        if busy {
+                            s.keep_drawing(cx);
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        on
+                    });
+                    if !more.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let live = self.agents.get_mut(&id).expect("added above");
+        live.since = Instant::now();
+        let line = live.session.say(shown, text.trim());
+        // later the feed is read back from the log, so that says the same
+        live.log.add(&studio::agent::told(shown));
+        live.send(line);
+        live.list.scroll_to_reveal_item(live.session.items.len());
+        self.keep_drawing(cx);
+        cx.notify();
+    }
+
+    fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.composer.update(cx, |i, cx| i.set_value("", window, cx));
+        self.ask_agent(&text.clone(), text, window, cx);
+    }
+
+    pub(super) fn listen_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.composer.clone();
+        self._subs.push(cx.subscribe_in(&input, window, |s, _, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { .. } => s.send_composer(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }));
+    }
+
+    /// Answer the waiting question with what `line` makes of the session.
+    fn answer(&mut self, line: impl FnOnce(&mut Session) -> Option<String>, cx: &mut Context<Self>) {
+        let Some(live) = self.selected.as_ref().and_then(|id| self.agents.get_mut(id)) else { return };
+        let line = line(&mut live.session);
+        live.picked.clear();
+        line.into_iter().for_each(|l| live.send(l));
+        cx.notify();
+    }
+
+    fn stop_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = self.selected.as_ref().and_then(|id| self.agents.get_mut(id)) else { return };
+        let line = live.session.stop();
+        // so that it still reads as stopped, not as an error
+        live.log.add(&line);
+        live.send(line);
+        cx.notify();
+    }
+
+    /// Never ask again: everything that waits goes through, and from now on it works on its own.
+    fn allow_always(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(Mode::Auto, window, cx);
+        for live in self.agents.values_mut() {
+            live.session.allow_all().into_iter().for_each(|l| live.send(l));
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.mode = mode;
+        for live in self.agents.values_mut().filter(|l| l.run.is_some()) {
+            live.send(Session::set_mode(mode));
+        }
+        self.save_settings(window, cx);
+        cx.notify();
+    }
+
+    /// Close the program and forget the conversation; the files it made stay.
+    fn new_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected.clone() {
+            self.new_live(&id);
+        }
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- page
+
+    pub(super) fn agent_page(&mut self, ep: &Episode, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let live = self.agents.get(&ep.id).filter(|l| !l.session.items.is_empty());
+        let feed = match live {
+            None => self.agent_start(ep, cx).into_any_element(),
+            Some(live) => list(
+                live.list.clone(),
+                cx.processor(|s, i: usize, window, cx| s.agent_item(i, window, cx)),
+            )
+            .size_full()
+            .pt(px(4.))
+            .pb(px(12.))
+            .into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.agent_head(live, ep.is_draft(), cx))
+            .child(rise(div().flex_1().min_h_0().child(feed), SharedString::from(format!("agent-{}", ep.id)), 6.))
+            .children(live.and_then(|l| l.session.asks.first().map(|a| self.ask_panel(a, l, cx))))
+            .child(self.composer_bar(live, cx))
+            .into_any_element()
+    }
+
+    fn agent_head(&self, live: Option<&Live>, draft: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let busy = live.is_some_and(|l| l.session.busy);
+        let status = match live {
+            Some(l) if !l.session.asks.is_empty() => (tr("agent.waiting").to_string(), ORANGE),
+            Some(l) if busy => (fill("agent.working", &[("time", &clock(l.since.elapsed().as_secs_f64()))]), TEXT),
+            Some(_) => (tr("agent.idle").to_string(), DIM),
+            None => (String::new(), DIM),
+        };
+        let model = live.map(|l| l.session.model.clone()).filter(|m| !m.is_empty());
+        let modes = Mode::ALL.map(|m| {
+            pill(m.id(), "", m.label(), m == self.settings.mode)
+                .tip(m.about())
+                .click(cx.listener(move |s, _, window, cx| s.set_mode(m, window, cx)))
+        });
+        div()
+            .px(px(20.))
+            .h(px(28.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(match live {
+                Some(l) if busy => spinner(12., l.since).into_any_element(),
+                _ => icon("spark", 13., YELLOW).into_any_element(),
+            })
+            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.settings.agent.name))
+            .child(note(status.0).text_color(rgb(status.1)))
+            .children(model.map(chip))
+            .child(div().flex_1())
+            .child(icon("target", 12., DIM))
+            .child(div().flex().gap(px(1.)).children(modes))
+            .when(live.is_some() && !draft, |d| {
+                d.child(
+                    icon_button("new-session", "plus", tr("agent.new_session"))
+                        .click_if(!busy, cx.listener(|s, _, _, cx| s.new_session(cx))),
+                )
+            })
+    }
+
+    /// Nothing asked yet: the three things it usually does.
+    fn agent_start(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let found = self.agent_program.is_some();
+        let next = match ep.stage {
+            Stage::Script => Task::Write,
+            Stage::Video | Stage::Published => Task::Improve,
+            _ => Task::Produce,
+        };
+        let card = |task: Task, id: &'static str, glyph, title: &'static str, about: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .w(px(186.))
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(if task == next { YELLOW } else { LINE }))
+                .bg(rgb(SIDE))
+                .hover(|s| s.bg(rgb(RAISED)))
+                .child(icon(glyph, 16., if task == next { YELLOW } else { TEXT }))
+                .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(note(about))
+                .click_if(found, cx.listener(move |s, _, window, cx| s.start_task(task, window, cx)))
+        };
+        let agent = self.settings.agent.name;
+        let text = if found { fill("agent.start", &[("agent", agent)]) } else { fill("agent.missing", &[("agent", agent)]) };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .child(note(text))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(card(Task::Write, "task-write", "pencil", tr("task.write"), tr("task.write.tip")))
+                    .child(card(Task::Produce, "task-produce", "clapper", tr("task.produce"), tr("task.produce.tip")))
+                    .child(card(Task::Improve, "task-improve", "spark", tr("task.improve"), tr("task.improve.tip"))),
+            )
+    }
+
+    fn agent_item(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(live) = self.selected.as_ref().and_then(|id| self.agents.get(id)) else { return div().into_any_element() };
+        // a list gives its rows no width of their own, and text without one never wraps
+        let row = || div().w_full().px(px(20.)).py(px(5.)).flex().items_start().gap(px(9.));
+        let lead = |glyph, color| div().pt(px(2.)).child(icon(glyph, 13., color));
+        let body = |size: f32, color| div().flex_1().min_w_0().text_size(px(size)).line_height(px(size + 6.5)).text_color(rgb(color));
+        let Some(item) = live.session.items.get(i) else { return div().into_any_element() };
+        match item {
+            Item::Asked(text) => row()
+                .child(lead("user", DIM))
+                .child(body(12.5, TEXT).px(px(10.)).py(px(6.)).rounded(px(8.)).bg(rgb(RAISED)).child(text.clone()))
+                .into_any_element(),
+            Item::Thought { text, tokens, started, seconds } => {
+                let title = match seconds {
+                    Some(0) => tr("agent.thought.short").into(),
+                    Some(s) => fill("agent.thought", &[("time", &clock(*s as f64))]),
+                    None => fill("agent.thinking", &[("time", &clock(started.elapsed().as_secs_f64()))]),
+                };
+                row()
+                    .child(lead("thought", if seconds.is_none() { YELLOW } else { DIM }))
+                    .child(
+                        body(12., DIM)
+                            .child(
+                                div().flex().items_center().gap(px(6.)).child(title).when(*tokens > 0, |d| {
+                                    d.child(chip(fill("agent.tokens", &[("n", &tokens.to_string())])))
+                                }),
+                            )
+                            .when(!text.trim().is_empty(), |d| d.child(div().italic().child(text.trim().to_string()))),
+                    )
+                    .into_any_element()
+            }
+            Item::Said(text) if text.trim().is_empty() => div().into_any_element(),
+            Item::Said(text) => {
+                let style = TextViewStyle { is_dark: true, paragraph_gap: rems(0.5), ..Default::default() };
+                let id = SharedString::from(format!("said-{}-{i}", live.turn));
+                row()
+                    .child(lead("spark", YELLOW))
+                    .child(body(12.5, TEXT).child(TextView::markdown(id, text.clone(), window, cx).style(style).selectable(true)))
+                    .into_any_element()
+            }
+            Item::Used(tool) => self.tool_row(i, tool, live.open.contains(&i), cx).into_any_element(),
+            Item::Ended { ok, stopped, seconds, why } => {
+                let time = clock(*seconds as f64);
+                let (glyph, color, text) = match (ok, stopped) {
+                    (true, _) => ("check", GREEN, fill("agent.done", &[("time", &time)])),
+                    (_, true) => ("stop", DIM, tr("agent.stopped").to_string()),
+                    _ => ("alert", RED, tr("agent.broke").to_string()),
+                };
+                row()
+                    .child(lead(glyph, color))
+                    .child(body(12., color).child(text).when(!why.trim().is_empty(), |d| {
+                        d.child(div().text_color(rgb(DIM)).child(why.trim().to_string()))
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn tool_row(&self, i: usize, tool: &Tool, open: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let root = self.root.clone().unwrap_or_default();
+        let (name, detail) = tool.line(&root);
+        let (added, removed) = if tool.sort() == Sort::Edit { tool.changed() } else { (0, 0) };
+        let state = match tool.work {
+            Work::Going => icon("spin", 11., YELLOW).into_any_element(),
+            Work::Done => icon("check", 11., GREEN).into_any_element(),
+            Work::Failed => icon("alert", 11., RED).into_any_element(),
+        };
+        div()
+            .w_full()
+            .pl(px(if tool.inner { 42. } else { 20. }))
+            .pr(px(20.))
+            .py(px(1.))
+            .child(
+                div()
+                    .id(("tool", i))
+                    .debug_selector(|| format!("tool-{i}"))
+                    .mx(px(-7.))
+                    .px(px(7.))
+                    .h(px(25.))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(icon(tool_icon(tool.sort()), 13., DIM))
+                    .child(div().flex_none().text_size(px(12.)).child(name))
+                    .child(div().flex_1().min_w_0().child(note(detail).one_line()))
+                    .when(added > 0, |d| d.child(note(format!("+{added}")).text_color(rgb(GREEN))))
+                    .when(removed > 0, |d| d.child(note(format!("-{removed}")).text_color(rgb(RED))))
+                    .child(state)
+                    .child(arrow(open))
+                    .click(cx.listener(move |s, _, _, cx| {
+                        if let Some(l) = s.selected.as_ref().and_then(|id| s.agents.get_mut(id))
+                            && !l.open.remove(&i)
+                        {
+                            l.open.insert(i);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| d.child(div().pl(px(22.)).py(px(4.)).child(tool_body(("tool-body", i), tool))))
+    }
+
+    /// What the agent wants to know before it goes on.
+    fn ask_panel(&self, ask: &Ask, live: &Live, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let root = self.root.clone().unwrap_or_default();
+        let questions = ask.questions();
+        let waiting = live.session.asks.len();
+        let panel = div()
+            .mx(px(20.))
+            .mb(px(10.))
+            .p(px(12.))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(9.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(ORANGE))
+            .bg(rgb(SIDE));
+        let head = |text: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(pop("alert", 14., ORANGE))
+                .child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(text))
+        };
+        if questions.is_empty() {
+            let (name, detail) = ask.tool.line(&root);
+            let title = fill("ask.permission", &[("agent", self.settings.agent.name), ("what", &name)]);
+            return panel
+                .child(head(title).when(waiting > 1, |d| d.child(chip(waiting.to_string()))))
+                .child(note(detail))
+                .child(tool_body("ask-body", &ask.tool).max_h(px(150.)))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            button("allow", tr("ask.allow"), Some("check"), Look::Main)
+                                .click(cx.listener(|s, _, _, cx| s.answer(|a| a.allow(0), cx))),
+                        )
+                        .child(
+                            button("allow-always", tr("ask.always"), None, Look::Plain)
+                                .tip(fill("ask.always.tip", &[("agent", self.settings.agent.name)]))
+                                .click(cx.listener(|s, _, window, cx| s.allow_always(window, cx))),
+                        )
+                        .child(
+                            button("deny", tr("ask.deny"), Some("close"), Look::Quiet)
+                                .click(cx.listener(|s, _, _, cx| s.answer(|a| a.deny(0), cx))),
+                        ),
+                );
+        }
+        let total = questions.len();
+        let ready = (0..total).all(|q| live.picked.get(q).is_some_and(|p| !p.is_empty()));
+        let rows = questions.into_iter().enumerate().map(|(q, question)| {
+            let options = question.options.into_iter().enumerate().map(|(o, (label, about))| {
+                let on = live.picked.get(q) == Some(&label);
+                let pick = label.clone();
+                div()
+                    .id(("option", q * 10 + o))
+                    .debug_selector(|| format!("option-{q}-{o}"))
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(if on { YELLOW } else { LINE }))
+                    .text_size(px(12.))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .when(!about.is_empty(), |d| d.tip(about))
+                    .child(label)
+                    .click(cx.listener(move |s, _, _, cx| {
+                        if let Some(l) = s.selected.as_ref().and_then(|id| s.agents.get_mut(id)) {
+                            l.picked.resize(total.max(l.picked.len()), String::new());
+                            l.picked[q] = pick.clone();
+                        }
+                        cx.notify();
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(head(question.text))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(options))
+        });
+        panel.children(rows).child(
+            div().flex().gap(px(8.)).child(button("reply", tr("ask.reply"), Some("sent"), Look::Main).click_if(
+                ready,
+                cx.listener(|s, _, _, cx| {
+                    let picked = s.selected.as_ref().and_then(|id| s.agents.get(id)).map(|l| l.picked.clone()).unwrap_or_default();
+                    s.answer(|a| a.reply(0, &picked), cx)
+                }),
+            )).child(
+                button("skip", tr("ask.skip"), None, Look::Quiet).click(cx.listener(|s, _, _, cx| s.answer(|a| a.deny(0), cx))),
+            ),
+        )
+    }
+
+    fn composer_bar(&self, live: Option<&Live>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let busy = live.is_some_and(|l| l.session.busy);
+        let empty = self.composer.read(cx).value().trim().is_empty();
+        div()
+            .h(px(FOOTER))
+            .px(px(20.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.composer).h(px(28.)).text_size(px(12.5))))
+            .when(busy, |d| {
+                d.child(button("stop-agent", tr("agent.stop"), Some("stop"), Look::Plain).click(cx.listener(|s, _, _, cx| {
+                    s.stop_agent(cx)
+                })))
+            })
+            .child(
+                button("send-agent", tr("agent.send"), Some("sent"), Look::Main)
+                    .click_if(!empty && self.agent_program.is_some(), cx.listener(|s, _, window, cx| s.send_composer(window, cx))),
+            )
+    }
+}
+
+fn tool_icon(sort: Sort) -> &'static str {
+    match sort {
+        Sort::Read => "book",
+        Sort::Search => "search",
+        Sort::Web => "web",
+        Sort::Edit => "pencil",
+        Sort::Run => "terminal",
+        Sort::Plan => "list",
+        Sort::Helper => "people",
+        Sort::Other => "bolt",
+    }
+}
+
+fn tool_body(id: impl Into<ElementId>, tool: &Tool) -> Stateful<Div> {
+    const MOST: usize = 300;
+    let all = tool.body();
+    let hidden = all.len().saturating_sub(MOST);
+    let lines = all.into_iter().take(MOST).map(|(mark, text)| {
+        let (sign, color) = match mark {
+            Mark::Plain => ("", DIM),
+            Mark::Command => ("", TEXT),
+            Mark::Added => ("+ ", GREEN),
+            Mark::Removed => ("- ", RED),
+        };
+        div().min_h(px(16.)).text_color(rgb(color)).child(format!("{sign}{text}"))
+    });
+    let mut lines: Vec<_> = lines.collect();
+    if lines.is_empty() {
+        lines.push(div().child(tr("agent.no_output")));
+    }
+    code_block(id).children(lines).when(hidden > 0, |d| d.child(fill("agent.more_lines", &[("n", &hidden.to_string())])))
+}

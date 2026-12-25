@@ -17,8 +17,13 @@ gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "r
 gpui-component = "0.5.1"
 libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSView", "objc2-quartz-core"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerLayer", "objc2-core-media", "objc2-quartz-core"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioPlayer"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSObject", "NSEnumerator"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
+raw-window-handle = "0.6"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]

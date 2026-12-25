@@ -10,9 +10,20 @@ const NEEDS: &str = "# Requirement\n\n- [ ] **1. Beranda Kamus** (wajib, beat 2)
 const PYTHON: &str = r#"#!/bin/sh
 echo "$@"
 case "$1" in
-  engine/new_episode.py) mkdir -p "videos/$2/input"; printf -- '---\njudul: "%s"\n---\n' "$3" > "videos/$2/narasi.md"; printf '{"status": false}\n' > "videos/$2/metadata.json" ;;
   *check_narasi.py) [ -f gagal ] && { echo "FAIL jumlah_kata"; exit 1; }; [ -f lama ] && sleep 30; echo "PASS" ;;
 esac
+"#;
+
+/// Stands in for the agent: plays back a recorded session, and writes down what it is told.
+const AGENT: &str = r#"#!/bin/sh
+while read -r line; do
+  printf '%s\n' "$line" >> heard
+  case "$line" in
+    *'"type":"user"'*) sed '/"ask-1"/q' stream ;;
+    *control_response*) sed '1,/"ask-1"/d' stream ;;
+    *interrupt*) echo '{"type":"result","is_error":true,"duration_ms":1000}' ;;
+  esac
+done
 "#;
 
 struct Bench {
@@ -31,10 +42,13 @@ impl Bench {
             fs::write(e.join("requirement.md"), NEEDS).unwrap();
             fs::write(e.join("metadata.json"), format!("{{\"status\": {done}}}\n")).unwrap();
         }
-        let python = b.root().join(".venv-video/bin/python");
-        fs::create_dir_all(python.parent().unwrap()).unwrap();
-        fs::write(&python, PYTHON).unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        for (path, body) in [(".venv-video/bin/python", PYTHON), ("agent", AGENT), ("engine/config.py", "")] {
+            let to = b.root().join(path);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(&to, body).unwrap();
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(b.root().join("stream"), include_str!("../../tests/stream.jsonl")).unwrap();
         b
     }
 
@@ -53,17 +67,26 @@ impl Bench {
         p
     }
 
+    /// The window on the assets page, with an agent that is not real.
     fn open<'a>(&self, cx: &'a mut TestAppContext) -> (Entity<Studio>, &'a mut VisualTestContext) {
+        let (studio, cx) = self.open_first(Some(self.root()), cx);
+        click(cx, "tab-assets");
+        (studio, cx)
+    }
+
+    fn open_first<'a>(&self, root: Option<PathBuf>, cx: &'a mut TestAppContext) -> (Entity<Studio>, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
             theme::setup(cx);
             bind_keys(cx);
         });
-        let root = self.root();
+        let settings = Settings::load(self.root().join("settings.json"));
+        let program = self.root().join("agent");
         let mut studio = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Studio::new(root, window, cx));
+            let view = cx.new(|cx| Studio::new(root, settings, window, cx));
+            view.update(cx, |s, _| s.agent_program = Some(program));
             studio = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -164,6 +187,32 @@ fn a_file_dropped_on_the_checklist_is_named_and_ticked(cx: &mut TestAppContext) 
     assert_eq!(names, ["01_beranda_kamus.png"]);
     let text = fs::read_to_string(b.ep("27_acara").join("requirement.md")).unwrap();
     assert!(text.contains("- [x] **1. Beranda") && text.contains("- [ ] **2. Halaman"));
+    assert!(text.contains("chip terlihat jelas. Berkas: `input/01_beranda_kamus.png`."), "{text}");
+
+    // a screen that is already here can be dragged onto an item
+    let (from, to) = (at(cx, "tile-01_beranda_kamus.png"), at(cx, "need-1"));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from + point(px(20.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    let needs = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.current().unwrap().needs.clone());
+    assert_eq!(needs(cx)[1].links[0].name, "01_beranda_kamus.png");
+    assert!(needs(cx)[1].done && needs(cx)[1].links[0].file.is_some());
+
+    // its text opens and closes, one by one or all at once
+    click(cx, "need-text-0");
+    assert_eq!(studio.read_with(cx, |s, _| s.open_needs.len()), 1);
+    click(cx, "open-needs");
+    assert_eq!(studio.read_with(cx, |s, _| s.open_needs.len()), 2);
+    click(cx, "open-needs");
+    assert_eq!(studio.read_with(cx, |s, _| s.open_needs.len()), 0);
+
+    // a file thrown away is no longer linked
+    studio.update_in(cx, |s, window, cx| {
+        let need = s.current().unwrap().needs[1].clone();
+        s.unlink(&need, "01_beranda_kamus.png", window, cx);
+    });
+    assert!(!needs(cx)[1].done && needs(cx)[1].links.is_empty() && needs(cx)[0].done);
 }
 
 #[gpui::test]
@@ -185,7 +234,7 @@ fn text_is_edited_saved_and_never_overwritten_blindly(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);
     let file = b.ep("27_acara").join("elevenlabs.txt");
-    click(cx, "Naskah");
+    click(cx, "tab-script");
     let type_in = |cx: &mut VisualTestContext, text: &str| {
         studio.update_in(cx, |s, window, cx| s.editor.update(cx, |e, cx| e.set_value(text.to_string(), window, cx)));
         cx.run_until_parked();
@@ -213,7 +262,7 @@ fn text_is_edited_saved_and_never_overwritten_blindly(cx: &mut TestAppContext) {
 fn commands_run_fail_and_stop(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);
-    click(cx, "Naskah");
+    click(cx, "tab-script");
     let key = ("27_acara".to_string(), Step::CheckScript);
     click(cx, "check");
     wait(cx, &studio, |s| s.job.is_none());
@@ -232,30 +281,94 @@ fn commands_run_fail_and_stop(cx: &mut TestAppContext) {
     click(cx, "stop-log");
     wait(cx, &studio, |s| s.job.is_none());
     assert!(begin.elapsed() < Duration::from_secs(5));
-    assert!(notice(cx, &studio).contains("dihentikan"));
+    assert!(notice(cx, &studio).contains("stopped"));
 }
 
 #[gpui::test]
-fn a_new_episode_appears_on_top(cx: &mut TestAppContext) {
+fn one_clue_makes_a_new_episode(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);
     click(cx, "new");
-    cx.simulate_input("Mode Offline");
-    click(cx, "do-create");
-    wait(cx, &studio, |s| s.create.is_none());
-    assert_eq!(selected(cx, &studio), "28_mode_offline");
-    assert!(b.ep("28_mode_offline").join("input").is_dir());
-    assert!(at(cx, "28_mode_offline").y < at(cx, "27_acara").y);
+    // "f" and the space are also shortcuts
+    cx.simulate_input("follow warga");
+    cx.simulate_keystrokes("space f enter");
+    assert_eq!(selected(cx, &studio), "28_", "it is in the list before its folder exists");
+    assert!(at(cx, "28_").y < at(cx, "27_acara").y);
+    assert!(cx.debug_bounds("tab-agent").is_some());
+    wait(cx, &studio, |s| s.agents["28_"].session.asks.len() == 1);
+    let heard = || fs::read_to_string(b.root().join("heard")).unwrap();
+    assert!(heard().contains(r#"from this clue: \"follow warga f\""#) && heard().contains("new_episode.py 28_"));
+    assert_eq!(studio.read_with(cx, |s, _| s.agents["28_"].clue().to_string()), "follow warga f");
+    let file = b.file("a.png");
+    drop_on(cx, "28_", &[file]);
+    assert_eq!(notice(cx, &studio), tr("create.wait"));
+
+    // the agent makes the folder: same place, same session
+    fs::create_dir_all(b.ep("28_ikuti_warga")).unwrap();
+    fs::write(b.ep("28_ikuti_warga").join("narasi.md"), "---\njudul: \"Ikuti dulu\"\n---\n").unwrap();
+    cx.executor().advance_clock(POLL * 2);
+    wait(cx, &studio, |s| s.agents.contains_key("28_ikuti_warga"));
+    assert_eq!(selected(cx, &studio), "28_ikuti_warga");
+    assert_eq!(studio.read_with(cx, |s, _| (s.current().unwrap().title.clone(), s.agents.len(), s.episodes.len())), ("Ikuti dulu".into(), 1, 4));
+    click(cx, "tab-overview");
+    click(cx, "tab-agent");
+    click(cx, "allow");
+    wait(cx, &studio, |s| !s.agents["28_ikuti_warga"].session.busy);
+
+    // and a change asked for later is known to be about this one
+    studio.update_in(cx, |s, window, cx| s.composer.update(cx, |i, cx| i.set_value("Lebih lucu", window, cx)));
+    cx.run_until_parked();
+    click(cx, "send-agent");
+    wait(cx, &studio, |s| s.agents["28_ikuti_warga"].session.asks.len() == 1);
+    assert!(heard().contains("Lebih lucu"));
+}
+
+#[gpui::test]
+fn a_session_is_still_there_after_the_app_was_closed(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1);
+    // the same folder is opened again, as on the next start
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| s.open_root(Some(root), window, cx));
+    let (items, first, busy) = studio.read_with(cx, |s, _| {
+        let live = &s.agents["27_acara"];
+        (live.session.items.len(), live.clue().to_string(), live.session.busy)
+    });
+    assert!(items > 2 && !busy);
+    assert_eq!(first, tr("task.produce"));
+    let asked = |s: &Studio| s.agents["27_acara"].session.items.iter().filter(|i| matches!(i, studio::agent::Item::Asked(_))).count();
+    assert_eq!(studio.read_with(cx, |s, _| asked(s)), 1, "the long prompt of the app is not shown");
+    click(cx, "new-session");
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| s.open_root(Some(root), window, cx));
+    assert!(studio.read_with(cx, |s, _| s.agents.is_empty()));
+}
+
+#[gpui::test]
+fn always_allow_stops_the_questions(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| s.agents["27_acara"].session.asks.len() == 1);
+    click(cx, "allow-always");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.busy);
+    let heard = fs::read_to_string(b.root().join("heard")).unwrap();
+    assert!(heard.contains("\"mode\":\"auto\"") && heard.contains("\"behavior\":\"allow\""));
+    assert_eq!(Settings::load(b.root().join("settings.json")).mode, studio::agent::Mode::Auto, "also the next time");
 }
 
 #[gpui::test]
 fn every_page_opens_and_the_published_mark_is_kept(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);
-    for tab in ["Produksi", "Naskah", "Bahan"] {
+    for tab in ["tab-production", "tab-script", "tab-agent", "tab-assets", "tab-overview"] {
         click(cx, tab);
     }
-    cx.simulate_keystrokes("cmd-3");
+    cx.simulate_keystrokes("cmd-4");
     assert!(studio.read_with(cx, |s, _| s.tab == Tab::Production));
     click(cx, "published");
     assert_eq!(fs::read_to_string(b.ep("27_acara").join("metadata.json")).unwrap().trim(), "{\"status\": true}");
@@ -284,11 +397,153 @@ fn a_stage_below_the_list_filters_it(cx: &mut TestAppContext) {
 fn copying_shows_on_the_button_for_a_moment(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);
-    click(cx, "Naskah");
+    click(cx, "tab-script");
     click(cx, "copy-all");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).unwrap(), "Napi: Acara\n");
     assert_eq!(studio.read_with(cx, |s, _| s.copied), Some("copy-all"));
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(studio.read_with(cx, |s, _| s.copied), None);
+}
+
+#[gpui::test]
+fn a_sound_plays_pauses_and_jumps(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (data, mut wav) = (8000 * 60u32, b"RIFF".to_vec());
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data");
+    wav.extend(data.to_le_bytes());
+    wav.resize(wav.len() + data as usize, 128);
+    fs::write(b.ep("27_acara").join("input/sunyi.wav"), wav).unwrap();
+    let (studio, cx) = b.open(cx);
+    let state = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| s.player.as_ref().map(|p| (p.paused, p.position().round() as u32)))
+    };
+    click(cx, "play-sunyi.wav");
+    assert_eq!(state(cx), Some((false, 0)));
+    click(cx, "track");
+    assert_eq!(state(cx), Some((false, 30)), "the middle of the bar is the middle of the sound");
+    click(cx, "play-sunyi.wav");
+    assert_eq!(state(cx), Some((true, 30)));
+    click(cx, "play-sunyi.wav");
+    assert_eq!(state(cx), Some((false, 30)), "it goes on where it was");
+    studio.update(cx, |s, _| s.player = None);
+}
+
+#[gpui::test]
+fn screens_and_videos_open_in_the_window(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    for name in ["a.png", "b.mp4"] {
+        fs::write(b.ep("27_acara").join("input").join(name), "x").unwrap();
+    }
+    fs::create_dir_all(b.ep("27_acara").join("work")).unwrap();
+    fs::write(b.ep("27_acara").join("work/SambasKu Acara v1.mp4"), "x").unwrap();
+    let (studio, cx) = b.open(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| s.viewer.as_ref().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()))
+    };
+    click(cx, "tile-b.mp4");
+    assert_eq!(shown(cx).as_deref(), Some("b.mp4"));
+    cx.simulate_keystrokes("right");
+    assert_eq!(shown(cx).as_deref(), Some("a.png"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), None);
+    click(cx, "tab-production");
+    click(cx, "result");
+    assert_eq!(shown(cx).as_deref(), Some("SambasKu Acara v1.mp4"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), None);
+}
+
+#[gpui::test]
+fn the_agent_is_followed_and_answered(cx: &mut TestAppContext) {
+    use studio::agent::Item;
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let heard = || fs::read_to_string(b.root().join("heard")).unwrap_or_default();
+    let session = |s: &Studio| s.agents.get("27_acara").map(|l| (l.session.busy, l.session.asks.len())).unwrap_or_default();
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| session(s) == (true, 1));
+    assert!(heard().contains("Produce episode 27_acara"));
+    click(cx, "26_kata");
+    assert_eq!(selected(cx, &studio), "26_kata", "it goes on while another episode is open");
+    click(cx, "27_acara");
+    // files must not change under an agent that is at work
+    cx.simulate_keystrokes("cmd-shift-l");
+    assert_eq!(notice(cx, &studio), tr("sync.wait"));
+
+    click(cx, "tool-1");
+    click(cx, "allow");
+    wait(cx, &studio, |s| session(s) == (false, 0));
+    let last = studio.read_with(cx, |s, _| matches!(s.agents["27_acara"].session.items.last(), Some(Item::Ended { ok: true, .. })));
+    assert!(last && heard().contains("\"behavior\":\"allow\""));
+
+    // the same program hears the next message
+    studio.update_in(cx, |s, window, cx| s.composer.update(cx, |i, cx| i.set_value("Lebih pendek", window, cx)));
+    cx.run_until_parked();
+    click(cx, "send-agent");
+    wait(cx, &studio, |s| session(s) == (true, 1));
+    assert_eq!(heard().lines().count(), 3);
+    click(cx, "stop-agent");
+    wait(cx, &studio, |s| session(s) == (false, 0));
+    click(cx, "new-session");
+    assert!(studio.read_with(cx, |s, _| s.agents["27_acara"].session.items.is_empty()));
+}
+
+#[gpui::test]
+fn without_content_the_app_asks_for_the_folder(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open_first(None, cx);
+    assert!(cx.debug_bounds("choose-content").is_some() && cx.debug_bounds("clone").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(studio.read_with(cx, |s, _| s.prefs.is_some()), "there is nothing behind it to go back to");
+    let wrong = b.root().join("videos");
+    studio.update_in(cx, |s, window, cx| s.use_content(wrong, window, cx));
+    assert_eq!(notice(cx, &studio), tr("settings.not_content"));
+    let root = b.root();
+    studio.update_in(cx, |s, window, cx| s.use_content(root, window, cx));
+    cx.run_until_parked();
+    assert_eq!(selected(cx, &studio), "27_acara");
+    assert_eq!(Settings::load(b.root().join("settings.json")).content, Some(b.root()));
+    cx.simulate_keystrokes("cmd-,");
+    assert!(studio.read_with(cx, |s, _| s.prefs.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(studio.read_with(cx, |s, _| s.prefs.is_none()));
+}
+
+#[gpui::test]
+fn push_shows_and_sends_the_open_episode(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(b.root()).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let hub = tempfile::tempdir().unwrap();
+    git(&["init", "--quiet", "--bare", "--initial-branch=main", hub.path().to_str().unwrap()]);
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    for (k, v) in [("user.name", "Tes"), ("user.email", "tes@example.com"), ("commit.gpgsign", "false")] {
+        git(&["config", k, v]);
+    }
+    git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "Start"]);
+    git(&["push", "--quiet", "-u", "origin", "main"]);
+    for id in ["26_kata", "27_acara"] {
+        fs::write(b.ep(id).join("caption.txt"), "Baru\n").unwrap();
+    }
+    let (studio, cx) = b.open(cx);
+    wait(cx, &studio, |s| s.git.as_ref().is_some_and(|g| g.changes.len() == 2));
+    click(cx, "push");
+    let chosen = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.send.as_ref().map(|d| d.chosen.clone()));
+    assert_eq!(chosen(cx), Some(HashSet::from(["27_acara".to_string()])), "other changes may be someone else's");
+    click(cx, "group-26_kata");
+    assert_eq!(chosen(cx).unwrap().len(), 2);
+    click(cx, "group-26_kata");
+    click(cx, "do-send");
+    wait(cx, &studio, |s| s.syncing.is_none() && s.git.as_ref().is_some_and(|g| g.changes.len() == 1));
+    assert_eq!(notice(cx, &studio), tr("sync.sent"));
+    let sent = git(&["log", "-1", "--name-only", "--format=%s", "origin/main"]);
+    assert_eq!(sent, "Update 27_acara\n\nvideos/27_acara/caption.txt");
 }

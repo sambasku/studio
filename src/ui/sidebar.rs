@@ -2,6 +2,7 @@
 use super::theme::*;
 use super::widgets::*;
 use super::*;
+use studio::text::tr;
 
 impl Studio {
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -33,7 +34,7 @@ impl Studio {
                             .child(img(self.logo.clone()).w(px(104.)).h(px(30.)).flex_none())
                             .child(div().flex_1().mt(px(-2.)).font_family(TITLE).text_size(px(14.)).text_color(rgb(YELLOW)).child("Studio"))
                             .child(
-                                icon_button("new", "plus", "Episode baru")
+                                icon_button("new", "plus", tr("sidebar.new"))
                                     .click(cx.listener(|s, _, window, cx| s.start_create(window, cx))),
                             ),
                     )
@@ -52,9 +53,10 @@ impl Studio {
                         .flex_col()
                         .gap(px(2.))
                         .children(rows)
-                        .when(empty, |d| d.child(note("Tidak ada yang cocok.").px(px(8.)))),
+                        .when(empty, |d| d.child(note(tr("sidebar.nothing")).px(px(8.)))),
                 ),
             )
+            .child(self.repo_bar(cx))
             .child(self.stage_bar(cx))
     }
 
@@ -77,7 +79,7 @@ impl Studio {
                     .text_size(px(11.))
                     .text_color(rgb(if on { TEXT } else { DIM }))
                     .map(|d| if on { d.bg(rgb(ACTIVE)) } else { d.hover(|s| s.bg(rgb(RAISED))) })
-                    .tip(format!("{}: {count} episode", stage.label()))
+                    .tip(format!("{}: {}", stage.label(), studio::text::count("settings.episodes", count)))
                     .child(icon(stage_icon(stage), 12., stage_color(stage)))
                     .child(count.to_string())
                     .click(cx.listener(move |s, _, _, cx| {
@@ -101,7 +103,9 @@ impl Studio {
     fn episode_row(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected.as_ref() == Some(&ep.id);
         let live = ep.stage != Stage::Published;
-        let running = self.job.as_ref().filter(|j| j.ep == ep.id).map(|j| j.started);
+        let agent = self.agents.get(&ep.id);
+        let asks = agent.is_some_and(|l| !l.session.asks.is_empty());
+        let running = self.job.as_ref().filter(|j| j.ep == ep.id).map(|j| j.started).or(agent.and_then(Live::working));
         let (id, dropped) = (ep.id.clone(), ep.id.clone());
         div()
             .id(SharedString::from(ep.id.clone()))
@@ -145,6 +149,8 @@ impl Studio {
                     .min_w_0()
                     .child(div().one_line().when(selected, |d| d.font_weight(FontWeight::MEDIUM)).child(ep.title.clone())),
             )
+            // it cannot go on without an answer
+            .when(asks, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(ORANGE))))
             .child(
                 div().flex_none().text_size(px(11.)).text_color(rgb(DIM)).child(format!("{:02}", ep.number)),
             )

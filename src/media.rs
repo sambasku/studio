@@ -1,16 +1,19 @@
-//! Length and preview pictures of media files, made with ffmpeg, and playback with afplay.
+//! Length and preview pictures of media files, made with ffmpeg, and playback with AVAudioPlayer.
 use crate::episode::{Media, VIDEO, has_ext};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::Instant;
-use std::{env, fs, io};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+use objc2::AnyThread as _;
+use objc2::rc::Retained;
+use objc2_avf_audio::AVAudioPlayer;
+use objc2_foundation::{NSString, NSURL};
 
 /// PATH for the tools: an app opened from Finder only gets /usr/bin and friends.
 pub fn tool_path() -> String {
     let home = env::var("HOME").unwrap_or_default();
     let own = env::var("PATH").unwrap_or_default();
-    format!("/opt/homebrew/bin:/usr/local/bin:{home}/.pyenv/shims:{own}:/usr/bin:/bin:/usr/sbin:/sbin")
+    format!("/opt/homebrew/bin:/usr/local/bin:{home}/.pyenv/shims:{home}/.local/bin:{own}:/usr/bin:/bin:/usr/sbin:/sbin")
 }
 
 fn tool(name: &str) -> Command {
@@ -65,32 +68,65 @@ pub fn clock(seconds: f64) -> String {
 pub fn size(bytes: u64) -> String {
     match bytes {
         0..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6).replace('.', ","),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9).replace('.', ","),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
 
-/// One sound at a time. Dropping it stops the sound.
+/// One sound, playing or paused. Dropping it stops the sound.
 pub struct Player {
     pub path: PathBuf,
-    pub started: Instant,
-    child: Child,
+    pub paused: bool,
+    pub length: f64,
+    sound: Retained<AVAudioPlayer>,
 }
 
 impl Player {
-    pub fn play(path: &Path) -> io::Result<Self> {
-        let child = Command::new("/usr/bin/afplay").arg(path).stdin(Stdio::null()).stderr(Stdio::null()).spawn()?;
-        Ok(Self { path: path.into(), started: Instant::now(), child })
+    /// Open a file, paused at its start. None when macOS cannot play it.
+    pub fn open(path: &Path) -> Option<Self> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        // SAFETY: plain AVFAudio calls on an object only this thread uses
+        let (sound, length) = unsafe {
+            let sound = AVAudioPlayer::initWithContentsOfURL_error(AVAudioPlayer::alloc(), &url).ok()?;
+            sound.prepareToPlay().then(|| (sound.clone(), sound.duration()))?
+        };
+        Some(Self { path: path.into(), paused: true, length, sound })
     }
 
-    pub fn finished(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
+    pub fn toggle(&mut self) {
+        self.paused = !self.paused;
+        // SAFETY: as in `open`
+        unsafe {
+            if self.paused {
+                self.sound.pause();
+            } else {
+                self.sound.play();
+            }
+        }
+    }
+
+    pub fn position(&self) -> f64 {
+        // SAFETY: as in `open`
+        unsafe { self.sound.currentTime() }.min(self.length)
+    }
+
+    /// Jump to a part of the sound, 0 to 1.
+    pub fn seek(&mut self, part: f64) {
+        // the very end would count as finished
+        let to = (self.length * part.clamp(0., 1.)).min(self.length - 0.05).max(0.);
+        // SAFETY: as in `open`
+        unsafe { self.sound.setCurrentTime(to) }
+    }
+
+    pub fn finished(&self) -> bool {
+        // SAFETY: as in `open`
+        !self.paused && !unsafe { self.sound.isPlaying() }
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // SAFETY: as in `open`
+        unsafe { self.sound.stop() }
     }
 }

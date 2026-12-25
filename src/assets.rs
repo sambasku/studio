@@ -1,6 +1,7 @@
 //! Taking audio, screenshots and recordings into an episode's input/ folder.
 //! Nothing is ever overwritten: a taken name gets a number, a replaced take moves to input/asli/.
 use crate::episode::{AUDIO, Audio, Episode, IMAGE, Place, VIDEO, extension, has_ext};
+use crate::text::{count, fill, tr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -17,7 +18,7 @@ pub struct Report {
     /// separate clips stored in input/asli/
     pub clips: usize,
     /// already in the episode, byte for byte
-    pub same: Vec<String>,
+    pub same: Vec<PathBuf>,
     pub failed: Vec<(String, String)>,
 }
 
@@ -35,7 +36,7 @@ pub fn import(dir: &Path, sources: &[PathBuf], stem: Option<&str>) -> Report {
         }
     }
     if list.is_empty() && !sources.is_empty() {
-        report.failed.push((shown(&sources[0]), "tidak ada audio, gambar, atau video di folder ini".into()));
+        report.failed.push((shown(&sources[0]), tr("import.empty_folder").into()));
     }
     let clips = list.iter().filter(|p| has_ext(p, &AUDIO)).count() > 1;
     let visuals = list.iter().filter(|p| known(p) && !has_ext(p, &AUDIO)).count();
@@ -43,19 +44,30 @@ pub fn import(dir: &Path, sources: &[PathBuf], stem: Option<&str>) -> Report {
         let name = shown(&src);
         if !known(&src) {
             let ext = extension(&src);
-            let why = if ext.is_empty() { "jenis filenya tidak dikenal".into() } else { format!("format .{ext} belum didukung") };
+            let why = if ext.is_empty() { tr("import.no_type").into() } else { fill("import.bad_type", &[("ext", &ext)]) };
             report.failed.push((name, why));
             continue;
         }
         let audio = has_ext(&src, &AUDIO);
         let target = if audio && clips { input.join("asli") } else { input.clone() };
         let stem = stem.filter(|_| !audio && visuals == 1);
-        match take(&src, &input, &target, stem) {
-            Ok(Some(path)) if audio && clips => {
+        match already_in(&src, &input) {
+            Ok(None) => {}
+            Ok(Some(path)) => {
+                report.same.push(path);
+                continue;
+            }
+            Err(e) => {
+                report.failed.push((name, reason(&e)));
+                continue;
+            }
+        }
+        match take(&src, &target, stem) {
+            Ok(path) if audio && clips => {
                 report.clips += 1;
                 report.added.push(path);
             }
-            Ok(Some(path)) => {
+            Ok(path) => {
                 if audio {
                     match retire(&input, Some(&path)) {
                         Ok(()) => report.narration = Some(path.clone()),
@@ -64,7 +76,6 @@ pub fn import(dir: &Path, sources: &[PathBuf], stem: Option<&str>) -> Report {
                 }
                 report.added.push(path);
             }
-            Ok(None) => report.same.push(name),
             Err(e) => report.failed.push((name, reason(&e))),
         }
     }
@@ -81,17 +92,14 @@ fn shown(p: &Path) -> String {
 
 pub fn reason(e: &io::Error) -> String {
     match e.kind() {
-        io::ErrorKind::NotFound => "filenya tidak ditemukan".into(),
-        io::ErrorKind::PermissionDenied => "macOS belum mengizinkan aplikasi membacanya".into(),
-        io::ErrorKind::StorageFull => "disk penuh".into(),
+        io::ErrorKind::NotFound => tr("error.not_found").into(),
+        io::ErrorKind::PermissionDenied => tr("error.no_permission").into(),
+        io::ErrorKind::StorageFull => tr("error.disk_full").into(),
         _ => e.to_string(),
     }
 }
 
-fn take(src: &Path, input: &Path, target: &Path, stem: Option<&str>) -> io::Result<Option<PathBuf>> {
-    if already_in(src, input)? {
-        return Ok(None);
-    }
+fn take(src: &Path, target: &Path, stem: Option<&str>) -> io::Result<PathBuf> {
     fs::create_dir_all(target)?;
     let ext = extension(src);
     let new_ext = match ext.as_str() {
@@ -106,7 +114,7 @@ fn take(src: &Path, input: &Path, target: &Path, stem: Option<&str>) -> io::Resu
     if placed.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    placed.map(Some)
+    placed
 }
 
 /// Give a finished temporary file its name, with a number when the name is taken, and today's time: the
@@ -132,10 +140,11 @@ fn convert(src: &Path, to: &Path, ext: &str) -> io::Result<()> {
     if out.status.success() && to.is_file() {
         return Ok(());
     }
-    Err(io::Error::other("gambarnya tidak bisa dibaca"))
+    Err(io::Error::other(tr("error.bad_image")))
 }
 
-fn already_in(src: &Path, input: &Path) -> io::Result<bool> {
+/// The same file, byte for byte, that the episode already has.
+fn already_in(src: &Path, input: &Path) -> io::Result<Option<PathBuf>> {
     let size = fs::metadata(src)?.len();
     let mut body = None;
     for dir in [input.to_path_buf(), input.join("asli")] {
@@ -145,11 +154,11 @@ fn already_in(src: &Path, input: &Path) -> io::Result<bool> {
                 None => body.insert(fs::read(src)?),
             };
             if fs::read(&f.path)? == *body {
-                return Ok(true);
+                return Ok(Some(f.path));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Save image data from the clipboard. `ext` is the format of `data`.
@@ -230,13 +239,14 @@ pub fn rename(ep_dir: &Path, file: &Path, stem: &str) -> io::Result<PathBuf> {
         return Ok(file.into());
     }
     if let Some(user) = used_in(ep_dir, &shown(file)) {
-        return Err(io::Error::other(format!("nama lamanya sudah dipakai di {user}")));
+        return Err(io::Error::other(fill("rename.in_use", &[("file", user)])));
     }
     let ext = file.extension().unwrap_or_default().to_string_lossy();
     let dir = file.parent().unwrap_or(ep_dir);
     // a change of case only is the same file on macOS
     let to = if clean.eq_ignore_ascii_case(&own) { dir.join(format!("{clean}.{ext}")) } else { free_name(dir, clean, &ext) };
     fs::rename(file, &to)?;
+    crate::needs::renamed(&ep_dir.join("requirement.md"), &shown(file), &shown(&to))?;
     Ok(to)
 }
 
@@ -250,30 +260,35 @@ pub fn trash(file: &Path) -> io::Result<()> {
 }
 
 impl Report {
+    /// The names of everything that is in the episode now because of these files.
+    pub fn names(&self) -> Vec<String> {
+        self.added.iter().chain(&self.same).map(|p| shown(p)).collect()
+    }
+
     /// One line for the person who dropped the files, and whether something went wrong.
     pub fn message(&self) -> (String, bool) {
         let mut parts = Vec::new();
         let screens = self.added.len() - self.clips - self.narration.iter().count();
         if let Some(n) = &self.narration {
-            parts.push(format!("{} dipakai produksi.", shown(n)));
+            parts.push(fill("import.in_use", &[("name", &shown(n))]));
         }
         if self.clips > 0 {
-            parts.push(format!("{} klip suara disimpan di input/asli.", self.clips));
+            parts.push(count("import.clips", self.clips));
         }
         match screens {
             0 => {}
             1 => {
                 let one = self.added.iter().find(|p| !has_ext(p, &AUDIO));
-                parts.push(format!("{} masuk.", one.map(|p| shown(p)).unwrap_or_default()));
+                parts.push(fill("import.added", &[("name", &one.map(|p| shown(p)).unwrap_or_default())]));
             }
-            n => parts.push(format!("{n} gambar dan video masuk.")),
+            n => parts.push(count("import.added_many", n)),
         }
         match &self.same[..] {
             [] => {}
-            [one] => parts.push(format!("{one} sudah ada di episode ini.")),
-            more => parts.push(format!("{} file sudah ada di episode ini.", more.len())),
+            [one] => parts.push(fill("import.same", &[("name", &shown(one))])),
+            more => parts.push(count("import.same_many", more.len())),
         }
-        parts.extend(self.failed.iter().map(|(name, why)| format!("{name} dilewati, {why}.")));
+        parts.extend(self.failed.iter().map(|(name, why)| fill("import.skipped", &[("name", name), ("why", why)])));
         (parts.join(" "), !self.failed.is_empty())
     }
 }

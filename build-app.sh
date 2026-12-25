@@ -1,6 +1,6 @@
 #!/bin/sh
-# Build "SambasKu Studio.app" from source, next to this script. It finds content_video by looking upwards,
-# so keep the app inside this folder (an alias or the Dock may point to it).
+# Build "SambasKu Studio.app" from source, next to this script. The app can live anywhere, /Applications too:
+# the content folder is a setting.
 set -e
 cd "$(dirname "$0")"
 PATH="$HOME/.cargo/bin:$PATH"
@@ -25,13 +25,13 @@ cat > "$contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
-<key>CFBundleDevelopmentRegion</key><string>id</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDesktopFolderUsageDescription</key><string>Untuk menyalin gambar dan suara yang kamu pilih ke folder episode.</string>
-<key>NSDocumentsFolderUsageDescription</key><string>Untuk menyalin gambar dan suara yang kamu pilih ke folder episode.</string>
-<key>NSDownloadsFolderUsageDescription</key><string>Untuk menyalin gambar dan suara yang kamu pilih ke folder episode.</string>
+<key>NSDesktopFolderUsageDescription</key><string>To copy the images and audio you choose into the episode.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>To copy the images and audio you choose into the episode.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>To copy the images and audio you choose into the episode.</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$app"

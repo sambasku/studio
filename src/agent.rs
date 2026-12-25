@@ -1,0 +1,674 @@
+//! The agent that writes and produces an episode, run inside the app: what it is told, and everything it reports
+//! back while it works. The protocol is the streaming JSON of `claude -p`, one object per line in both directions.
+use crate::episode::Episode;
+use crate::job::Cmd;
+use crate::text::{fill, tr};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub struct Agent {
+    pub id: &'static str,
+    pub name: &'static str,
+    program: &'static str,
+}
+
+/// The first one is the default. Another agent that speaks the same protocol is one more line; one that does not
+/// also needs its own version of `Agent::command` and `Session::read`.
+pub static AGENTS: [Agent; 1] = [Agent { id: "claude", name: "Claude", program: "claude" }];
+
+pub fn by_id(id: &str) -> &'static Agent {
+    AGENTS.iter().find(|a| a.id == id).unwrap_or(&AGENTS[0])
+}
+
+/// What the agent may do without asking first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Ask,
+    /// file edits go through, commands still ask
+    Edits,
+    /// Claude's own check decides what is safe enough
+    Auto,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Ask, Mode::Edits, Mode::Auto];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Mode::Ask => "default",
+            Mode::Edits => "acceptEdits",
+            Mode::Auto => "auto",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.into_iter().find(|m| m.id() == id).unwrap_or(Mode::Ask)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Ask => tr("mode.ask"),
+            Mode::Edits => tr("mode.edits"),
+            Mode::Auto => tr("mode.auto"),
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Mode::Ask => tr("mode.ask.tip"),
+            Mode::Edits => tr("mode.edits.tip"),
+            Mode::Auto => tr("mode.auto.tip"),
+        }
+    }
+}
+
+impl Agent {
+    /// The program on this Mac, or None when it is not installed.
+    pub fn find(&self) -> Option<PathBuf> {
+        crate::media::tool_path().split(':').map(|d| Path::new(d).join(self.program)).find(|p| p.is_file())
+    }
+
+    /// `ep` is the episode the session belongs to; `resume` continues an earlier session with everything it knows.
+    pub fn command(&self, program: PathBuf, root: &Path, ep: &str, mode: Mode, resume: Option<&str>) -> Cmd {
+        let mut args: Vec<String> = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            // its questions come to us instead of being refused
+            "--permission-prompt-tool",
+            "stdio",
+            // without this its reasoning arrives empty
+            "--thinking-display",
+            "summarized",
+            "--permission-mode",
+            mode.id(),
+        ]
+        .map(String::from)
+        .to_vec();
+        args.extend(["--append-system-prompt".into(), scope(ep)]);
+        if let Some(id) = resume {
+            args.extend(["--resume".into(), id.into()]);
+        }
+        Cmd { program, args, cwd: root.into() }
+    }
+}
+
+// -------------------------------------------------------------------- what it is asked to do
+
+/// Where the rules are, and how the work ends, for every task.
+const RULES: &str = "Follow AGENTS.md. Read SKILL.md first, then only the skill/ files of the stage you are in.";
+const RETRO: &str = "Close with the retro step of SKILL.md, so notes.md says what was improved this time.";
+
+/// Said to every session, so a short "make it funnier" is about the right episode and stays inside it.
+fn scope(ep: &str) -> String {
+    let number = ep.split('_').next().unwrap_or(ep);
+    format!(
+        "You work inside SambasKu Studio. This session belongs to episode {number}, the folder videos/{number}_*, and every \
+         request in it is about that episode. Change files in that folder only; shared lists such as notes.md may get their \
+         usual lines about it. When engine/, skill/ or another episode has to change, ask first. Keep the number when you \
+         rename the folder. Answer in Indonesian."
+    )
+}
+
+/// All there is at the start is one clue; the folder, the title and everything else come from the agent.
+pub fn new_prompt(number: u32, clue: &str) -> String {
+    format!(
+        "Make a new episode from this clue: \"{clue}\". {RULES} The clue is all you get. Choose the feature, the angle, the \
+         title and a short folder name yourself: videos/README.md lists what exists already, skill/app_facts.md what the app \
+         can do. As soon as you have the name and the title, run python3 engine/new_episode.py {number:02}_short_name \
+         \"Title\". The number {number:02} is reserved for it, and the app opens the episode from that folder. {FILL} End \
+         with a few lines on what you chose and what the user should check: they review it here and then ask for changes."
+    )
+}
+
+const FILL: &str = "Then fill in narasi.md (with fitur, presenter, lawan and pemeran in its frontmatter), elevenlabs.txt, \
+                    voicestudio.txt, caption.txt and requirement.md until engine/check_narasi.py passes. Do not render anything.";
+
+pub fn write_prompt(ep: &Episode) -> String {
+    let id = &ep.id;
+    format!("Write the script of episode {id}. {RULES} The folder videos/{id} exists. {FILL}")
+}
+
+pub fn produce_prompt(ep: &Episode) -> String {
+    let id = &ep.id;
+    format!(
+        "Produce episode {id} until its QA passes. {RULES} Then read videos/{id}/narasi.md and requirement.md. Its audio \
+         and screens are already in videos/{id}/input. Write targets.json and the scenes in work/scripts/render_video.py, \
+         check them, render, assemble and caption. {RETRO}"
+    )
+}
+
+pub fn improve_prompt(ep: &Episode) -> String {
+    let id = &ep.id;
+    format!(
+        "Review episode {id} and improve it. {RULES} Look at videos/{id}/narasi.md, its last retro and the finished video or \
+         stills in videos/{id}/work. List what weakens it, fix what can be fixed in the script and the scenes, and check \
+         again. Ask before a full render. {RETRO}"
+    )
+}
+
+// -------------------------------------------------------------------- what it reports back
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Going,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tool {
+    id: String,
+    pub name: String,
+    pub input: Value,
+    pub output: String,
+    pub work: Work,
+    /// used by a helper agent, not by the agent itself
+    pub inner: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Asked(String),
+    Thought { text: String, tokens: u64, started: Instant, seconds: Option<u64> },
+    Said(String),
+    Used(Tool),
+    /// a turn is over; `why` says what went wrong
+    Ended { ok: bool, stopped: bool, seconds: u64, why: String },
+}
+
+/// The agent waits for an answer before it goes on.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    request: String,
+    pub tool: Tool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub items: Vec<Item>,
+    pub asks: Vec<Ask>,
+    /// to continue it later
+    pub id: Option<String>,
+    pub model: String,
+    pub busy: bool,
+    stopping: bool,
+    /// the message being streamed, and which item each of its blocks became
+    message: String,
+    blocks: Vec<(u64, usize)>,
+    /// the last lines that were not JSON: what the program complains about when it cannot start
+    noise: Vec<String>,
+}
+
+/// Enough to read; a whole file or render log is in the project itself.
+const KEEP: usize = 20_000;
+
+fn shorten(text: String) -> String {
+    match text.char_indices().nth(KEEP) {
+        Some((i, _)) => format!("{}\n...", &text[..i]),
+        None => text,
+    }
+}
+
+impl Session {
+    // ------------------------------------------------------------ to the agent
+
+    /// `shown` is what the feed says; a prompt of the app itself is long and in English.
+    pub fn say(&mut self, shown: &str, text: &str) -> String {
+        self.items.push(Item::Asked(shown.into()));
+        self.busy = true;
+        told(text)
+    }
+
+    pub fn stop(&mut self) -> String {
+        self.stopping = true;
+        self.asks.clear();
+        json!({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}}).to_string()
+    }
+
+    pub fn set_mode(mode: Mode) -> String {
+        let request = json!({"subtype": "set_permission_mode", "mode": mode.id()});
+        json!({"type": "control_request", "request_id": "mode", "request": request}).to_string()
+    }
+
+    fn answer(&mut self, i: usize, response: impl FnOnce(&Ask) -> Value) -> Option<String> {
+        let ask = (i < self.asks.len()).then(|| self.asks.remove(i))?;
+        let response = json!({"subtype": "success", "request_id": ask.request, "response": response(&ask)});
+        Some(json!({"type": "control_response", "response": response}).to_string())
+    }
+
+    pub fn allow(&mut self, i: usize) -> Option<String> {
+        self.answer(i, |ask| json!({"behavior": "allow", "updatedInput": ask.tool.input}))
+    }
+
+    /// Yes to everything that waits. A question is not a permission: it still needs its answer.
+    pub fn allow_all(&mut self) -> Vec<String> {
+        let mut lines = vec![];
+        while let Some(i) = self.asks.iter().position(|a| a.questions().is_empty()) {
+            lines.extend(self.allow(i));
+        }
+        lines
+    }
+
+    pub fn deny(&mut self, i: usize) -> Option<String> {
+        self.answer(i, |_| json!({"behavior": "deny", "message": "The user declined this. Do not try it another way; ask what to do."}))
+    }
+
+    /// The chosen option of every question, in order.
+    pub fn reply(&mut self, i: usize, chosen: &[String]) -> Option<String> {
+        self.answer(i, |ask| {
+            let mut input = ask.tool.input.clone();
+            let answers = ask.questions().into_iter().zip(chosen).map(|(q, a)| (q.text, Value::from(a.as_str())));
+            input["answers"] = Value::Object(answers.collect());
+            json!({"behavior": "allow", "updatedInput": input})
+        })
+    }
+
+    // ------------------------------------------------------------ from the agent
+
+    /// Take in one line of its output. Returns false when nothing that is shown has changed.
+    pub fn read(&mut self, line: &str) -> bool {
+        let Ok(o) = serde_json::from_str::<Value>(line) else {
+            let gone = line.starts_with("No conversation found");
+            if gone {
+                // Claude cleans up old sessions; the next message starts a new one
+                self.id = None;
+            }
+            self.noise.push(if gone { tr("agent.forgotten").into() } else { line.chars().take(400).collect() });
+            let extra = self.noise.len().saturating_sub(6);
+            self.noise.drain(..extra);
+            // it can come after the end it explains
+            return match self.items.last_mut() {
+                Some(Item::Ended { ok: false, stopped: false, why, .. }) if why.is_empty() => {
+                    *why = self.noise.join("\n");
+                    true
+                }
+                _ => false,
+            };
+        };
+        let inner = o["parent_tool_use_id"].is_string();
+        match o["type"].as_str().unwrap_or_default() {
+            "system" => return self.system(&o),
+            "stream_event" if !inner => return self.stream(&o["event"]),
+            "assistant" => {
+                let streamed = !inner && o["message"]["id"] == self.message.as_str();
+                for block in o["message"]["content"].as_array().into_iter().flatten() {
+                    self.block(block, inner, streamed);
+                }
+            }
+            "user" => {
+                for block in o["message"]["content"].as_array().into_iter().flatten() {
+                    if let Some(t) = self.tool(block["tool_use_id"].as_str().unwrap_or("-")) {
+                        t.output = shorten(plain(&block["content"]));
+                        t.work = if block["is_error"] == true { Work::Failed } else { Work::Done };
+                    }
+                }
+            }
+            "control_request" if o["request"]["subtype"] == "can_use_tool" => {
+                let r = &o["request"];
+                self.asks.push(Ask {
+                    request: o["request_id"].as_str().unwrap_or_default().into(),
+                    tool: Tool {
+                        id: r["tool_use_id"].as_str().unwrap_or_default().into(),
+                        name: r["tool_name"].as_str().unwrap_or_default().into(),
+                        input: r["input"].clone(),
+                        output: String::new(),
+                        work: Work::Going,
+                        inner,
+                    },
+                });
+            }
+            "control_cancel_request" => self.asks.retain(|a| o["request_id"] != a.request.as_str()),
+            "result" => {
+                let why = match o["result"].as_str() {
+                    _ if o["is_error"] != true || self.stopping => String::new(),
+                    Some(why) => why.into(),
+                    None => self.noise.join("\n"),
+                };
+                let seconds = o["duration_ms"].as_u64().unwrap_or(0) / 1000;
+                self.end(o["is_error"] != true, seconds, why);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The session as it was, from the lines of `keep`.
+    pub fn replay(lines: &str) -> Self {
+        let mut s = Self::default();
+        for line in lines.lines() {
+            let o: Value = serde_json::from_str(line).unwrap_or_default();
+            match (&o["message"]["content"], o["request"]["subtype"].as_str()) {
+                (Value::String(text), _) if o["type"] == "user" => {
+                    s.say(text, "");
+                }
+                (_, Some("interrupt")) => s.stopping = true,
+                _ => {
+                    s.read(line);
+                }
+            }
+        }
+        if s.busy {
+            s.stopping = true;
+            s.end(false, 0, tr("agent.cut").into());
+        }
+        s
+    }
+
+    /// The program ended, on its own or because the app closed it.
+    pub fn closed(&mut self) {
+        if self.busy {
+            let why = self.noise.join("\n");
+            self.end(false, 0, why);
+        }
+    }
+
+    fn end(&mut self, ok: bool, seconds: u64, why: String) {
+        let stopped = std::mem::take(&mut self.stopping);
+        self.busy = false;
+        self.asks.clear();
+        self.blocks.clear();
+        for item in &mut self.items {
+            match item {
+                Item::Used(t) if t.work == Work::Going => t.work = if ok { Work::Done } else { Work::Failed },
+                Item::Thought { started, seconds: s, .. } if s.is_none() => *s = Some(started.elapsed().as_secs()),
+                _ => {}
+            }
+        }
+        self.items.push(Item::Ended { ok, stopped, seconds, why });
+    }
+
+    fn system(&mut self, o: &Value) -> bool {
+        match o["subtype"].as_str().unwrap_or_default() {
+            "init" => {
+                self.id = o["session_id"].as_str().map(String::from);
+                self.model = o["model"].as_str().unwrap_or_default().into();
+                // also sent when it wakes up by itself because a command it left running has finished
+                self.busy = true;
+                self.noise.clear();
+                true
+            }
+            "thinking_tokens" => match self.items.last_mut() {
+                Some(Item::Thought { tokens, .. }) => {
+                    *tokens = o["estimated_tokens"].as_u64().unwrap_or(*tokens);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn stream(&mut self, event: &Value) -> bool {
+        let index = event["index"].as_u64().unwrap_or(0);
+        let item = self.blocks.iter().find(|(i, _)| *i == index).map(|(_, item)| *item);
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                self.message = event["message"]["id"].as_str().unwrap_or_default().into();
+                self.blocks.clear();
+                false
+            }
+            "content_block_start" => {
+                let before = self.items.len();
+                self.block(&event["content_block"], false, false);
+                if self.items.len() > before {
+                    self.blocks.push((index, before));
+                }
+                self.items.len() > before
+            }
+            "content_block_delta" => {
+                let delta = &event["delta"];
+                let more = |key: &str| delta[key].as_str().unwrap_or_default().to_string();
+                match item.and_then(|i| self.items.get_mut(i)) {
+                    Some(Item::Said(text)) => text.push_str(&more("text")),
+                    Some(Item::Thought { text, .. }) => text.push_str(&more("thinking")),
+                    _ => return false,
+                }
+                true
+            }
+            "content_block_stop" => match item.and_then(|i| self.items.get_mut(i)) {
+                Some(Item::Thought { started, seconds, .. }) => {
+                    *seconds = Some(started.elapsed().as_secs());
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// One block of a message: the start of a streamed one, or a complete one.
+    fn block(&mut self, block: &Value, inner: bool, streamed: bool) {
+        let text = |key: &str| block[key].as_str().unwrap_or_default().to_string();
+        match block["type"].as_str().unwrap_or_default() {
+            "tool_use" | "server_tool_use" => {
+                let id = text("id");
+                match self.tool(&id) {
+                    Some(t) => t.input = block["input"].clone(),
+                    None => self.items.push(Item::Used(Tool {
+                        id,
+                        name: text("name"),
+                        input: block["input"].clone(),
+                        output: String::new(),
+                        work: Work::Going,
+                        inner,
+                    })),
+                }
+            }
+            // already on screen, letter by letter
+            _ if streamed || inner => {}
+            "text" => self.items.push(Item::Said(text("text"))),
+            "thinking" => self.items.push(Item::Thought {
+                text: text("thinking"),
+                tokens: 0,
+                started: Instant::now(),
+                seconds: None,
+            }),
+            _ => {}
+        }
+    }
+
+    fn tool(&mut self, id: &str) -> Option<&mut Tool> {
+        self.items.iter_mut().rev().find_map(|i| match i {
+            Item::Used(t) if t.id == id => Some(t),
+            _ => None,
+        })
+    }
+}
+
+/// A message to the agent.
+pub fn told(text: &str) -> String {
+    json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
+}
+
+/// What `Session::replay` needs of one line in either direction, without pictures and signatures.
+pub fn keep(line: &str) -> Option<String> {
+    let o: Value = serde_json::from_str(line).ok()?;
+    let content = &o["message"]["content"];
+    let block = |b: &Value| {
+        let mut b = b.clone();
+        if let Some(fields) = b.as_object_mut() {
+            fields.remove("signature");
+            if let Some(output) = fields.get_mut("content") {
+                *output = shorten(plain(output)).into();
+            }
+        }
+        b
+    };
+    let kept = match o["type"].as_str()? {
+        "user" if content.is_string() => o,
+        "assistant" | "user" => {
+            let blocks: Vec<Value> = content.as_array()?.iter().map(block).collect();
+            let message = json!({"id": o["message"]["id"], "content": blocks});
+            json!({"type": o["type"], "parent_tool_use_id": o["parent_tool_use_id"], "message": message})
+        }
+        "system" if o["subtype"] == "init" => {
+            json!({"type": "system", "subtype": "init", "session_id": o["session_id"], "model": o["model"]})
+        }
+        "result" => json!({"type": "result", "is_error": o["is_error"], "result": o["result"], "duration_ms": o["duration_ms"]}),
+        "control_request" if o["request"]["subtype"] == "interrupt" => o,
+        _ => return None,
+    };
+    Some(kept.to_string())
+}
+
+/// The text of a tool result: a string, or a list of blocks.
+fn plain(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => {
+            let one = |b: &Value| b["text"].as_str().map_or_else(|| format!("[{}]", b["type"].as_str().unwrap_or("?")), String::from);
+            blocks.iter().map(one).collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
+}
+
+impl Ask {
+    /// The questions of AskUserQuestion; empty for a permission.
+    pub fn questions(&self) -> Vec<Question> {
+        if self.tool.name != "AskUserQuestion" {
+            return vec![];
+        }
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let all = self.tool.input["questions"].as_array().into_iter().flatten();
+        all.map(|q| Question {
+            text: text(&q["question"]),
+            options: q["options"].as_array().into_iter().flatten().map(|o| (text(&o["label"]), text(&o["description"]))).collect(),
+        })
+        .collect()
+    }
+}
+
+// -------------------------------------------------------------------- how a tool is shown
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Read,
+    Search,
+    Web,
+    Edit,
+    Run,
+    Plan,
+    Helper,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Plain,
+    Command,
+    Added,
+    Removed,
+}
+
+impl Tool {
+    pub fn sort(&self) -> Sort {
+        match self.name.as_str() {
+            "Read" | "NotebookRead" => Sort::Read,
+            "Grep" | "Glob" | "LS" | "ToolSearch" => Sort::Search,
+            "WebSearch" | "WebFetch" | "web_search" | "web_fetch" => Sort::Web,
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Sort::Edit,
+            "Bash" | "BashOutput" | "Monitor" | "KillShell" => Sort::Run,
+            "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "ExitPlanMode" => Sort::Plan,
+            "Task" | "Agent" | "Skill" => Sort::Helper,
+            _ => Sort::Other,
+        }
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.input[key].as_str().filter(|s| !s.is_empty())
+    }
+
+    /// What it does, in one line: "Read", "videos/27_acara/narasi.md".
+    pub fn line(&self, root: &Path) -> (String, String) {
+        let path = || {
+            let p = self.text("file_path").or(self.text("notebook_path")).or(self.text("path")).unwrap_or_default();
+            Path::new(p).strip_prefix(root).map_or(p.into(), |r| r.to_string_lossy().into_owned())
+        };
+        let name = match self.sort() {
+            Sort::Read => tr("tool.read"),
+            Sort::Search => tr("tool.search"),
+            Sort::Web => tr("tool.web"),
+            Sort::Edit if self.name == "Write" => tr("tool.write"),
+            Sort::Edit => tr("tool.edit"),
+            Sort::Run => tr("tool.run"),
+            Sort::Plan => tr("tool.plan"),
+            Sort::Helper => tr("tool.helper"),
+            Sort::Other => "",
+        };
+        let detail = match self.sort() {
+            Sort::Read | Sort::Edit => path(),
+            Sort::Search => {
+                let what = self.text("pattern").or(self.text("query")).unwrap_or_default();
+                match path() {
+                    p if p.is_empty() => what.into(),
+                    p => fill("tool.search_in", &[("what", what), ("where", &p)]),
+                }
+            }
+            Sort::Web => self.text("query").or(self.text("url")).unwrap_or_default().into(),
+            Sort::Run => self.text("description").or(self.text("command")).unwrap_or_default().into(),
+            Sort::Plan => self.text("subject").unwrap_or_default().into(),
+            Sort::Helper => self.text("description").or(self.text("skill")).unwrap_or_default().into(),
+            Sort::Other => ["description", "query", "url", "text", "name"].iter().find_map(|k| self.text(k)).unwrap_or_default().into(),
+        };
+        let name = match self.name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+            Some((server, tool)) => format!("{server}: {}", tool.replace('_', " ")),
+            None if name.is_empty() => self.name.clone(),
+            None => name.into(),
+        };
+        (name, detail.lines().next().unwrap_or_default().to_string())
+    }
+
+    /// Lines added and removed by an edit.
+    pub fn changed(&self) -> (usize, usize) {
+        let marked = |m: Mark| self.body().iter().filter(|(k, _)| *k == m).count();
+        (marked(Mark::Added), marked(Mark::Removed))
+    }
+
+    /// The opened view: the command, or the edit as a diff, and then the output.
+    pub fn body(&self) -> Vec<(Mark, String)> {
+        let mut out = vec![];
+        let mut add = |mark, text: &str| out.extend(text.lines().map(|l| (mark, l.to_string())));
+        match self.sort() {
+            Sort::Run => add(Mark::Command, self.text("command").unwrap_or_default()),
+            Sort::Edit => {
+                let single = [self.input.clone()];
+                for e in self.input["edits"].as_array().map_or(&single[..], |v| &v[..]) {
+                    let old: Vec<&str> = e["old_string"].as_str().unwrap_or_default().lines().collect();
+                    let new = e["new_string"].as_str().or(e["content"].as_str()).unwrap_or_default();
+                    let new: Vec<&str> = new.lines().collect();
+                    let same = |a: &mut dyn Iterator<Item = (&&str, &&str)>| a.take_while(|(x, y)| x == y).count();
+                    let head = same(&mut old.iter().zip(&new));
+                    let room = old.len().min(new.len()) - head;
+                    let tail = same(&mut old.iter().rev().zip(new.iter().rev())).min(room);
+                    add(Mark::Plain, &old[..head].join("\n"));
+                    add(Mark::Removed, &old[head..old.len() - tail].join("\n"));
+                    add(Mark::Added, &new[head..new.len() - tail].join("\n"));
+                    add(Mark::Plain, &old[old.len() - tail..].join("\n"));
+                }
+            }
+            Sort::Read | Sort::Search | Sort::Web => {}
+            _ => {
+                let input = serde_json::to_string_pretty(&self.input).unwrap_or_default();
+                add(Mark::Command, if input == "{}" || input == "null" { "" } else { &input });
+            }
+        }
+        // an edit's own output only repeats that it worked
+        if self.sort() != Sort::Edit || self.work == Work::Failed {
+            add(Mark::Plain, &self.output);
+        }
+        out
+    }
+}

@@ -1,7 +1,8 @@
-//! Naskah: the episode's text files, edited in place and copied out to ElevenLabs or a social post.
+//! Script: the episode's text files, edited in place and copied out to ElevenLabs or a social post.
 use super::theme::*;
 use super::widgets::*;
 use super::*;
+use studio::text::{fill, tr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Doc {
@@ -19,9 +20,9 @@ impl Doc {
         match self {
             Doc::Eleven => "ElevenLabs",
             Doc::Voice => "VoiceStudio",
-            Doc::Caption => "Caption",
-            Doc::Script => "Lengkap",
-            Doc::Needs => "Kebutuhan",
+            Doc::Caption => tr("doc.caption"),
+            Doc::Script => tr("doc.script"),
+            Doc::Needs => tr("doc.needs"),
         }
     }
 
@@ -80,7 +81,7 @@ impl Studio {
             && !missing
         {
             self.opened = None;
-            return self.tell(format!("{} tidak bisa dibuka: {e}", self.doc.file()), true, window, cx);
+            return self.tell(fill("doc.not_opened", &[("name", self.doc.file()), ("why", &e.to_string())]), true, window, cx);
         }
         let disk = read.unwrap_or_default();
         self.editor.update(cx, |e, cx| e.set_value(disk.clone(), window, cx));
@@ -115,7 +116,7 @@ impl Studio {
         if std::fs::read_to_string(&o.path).unwrap_or_default() != o.disk {
             o.conflict = true;
             self.tab = Tab::Script;
-            self.tell("File ini berubah di disk. Pilih versi yang mau dipakai dulu.".into(), true, window, cx);
+            self.tell(tr("doc.choose_first").into(), true, window, cx);
             return false;
         }
         self.write_editor(text, window, cx)
@@ -129,12 +130,12 @@ impl Studio {
                 o.disk = text.to_string();
                 o.shown = text;
                 (o.missing, o.conflict) = (false, false);
-                self.tell(format!("{name} disimpan."), false, window, cx);
+                self.tell(fill("saved", &[("name", &name)]), false, window, cx);
                 self.reload(cx);
                 true
             }
             Err(e) => {
-                self.tell(format!("{name} gagal disimpan: {}", assets::reason(&e)), true, window, cx);
+                self.tell(fill("save.failed", &[("name", &name), ("why", &assets::reason(&e))]), true, window, cx);
                 false
             }
         }
@@ -147,17 +148,17 @@ impl Studio {
         let made = self.doc == Doc::Voice;
         let empty = self.editor.read(cx).value().trim().is_empty();
         let status = if made {
-            "Dibuat otomatis".to_string()
+            tr("doc.generated").to_string()
         } else if missing && !dirty {
-            format!("{} belum ada", self.doc.file())
+            fill("doc.missing", &[("name", self.doc.file())])
         } else if dirty {
-            "Belum disimpan".into()
+            tr("doc.unsaved").into()
         } else if empty {
-            format!("{} masih kosong", self.doc.file())
+            fill("doc.empty", &[("name", self.doc.file())])
         } else {
             self.doc.file().into()
         };
-        let tip = if made { "VoiceStudio dibuat dari elevenlabs.txt, jadi tidak diedit di sini." } else { "" };
+        let tip = if made { tr("doc.generated.tip") } else { "" };
         let page = div()
             .flex_1()
             .min_h_0()
@@ -176,7 +177,7 @@ impl Studio {
                 d.child(
                     div()
                         .id("conflict")
-                        .tip("Agent atau editor lain mengubah file ini sesudah kamu mulai mengedit. Pilih versi yang mau dipakai.")
+                        .tip(tr("doc.conflict.tip"))
                         .flex()
                         .items_center()
                         .gap(px(10.))
@@ -186,12 +187,12 @@ impl Studio {
                         .border_1()
                         .border_color(rgb(RED))
                         .child(icon("alert", 14., RED))
-                        .child(div().flex_1().text_size(px(12.)).child("Berubah di disk"))
+                        .child(div().flex_1().text_size(px(12.)).child(tr("doc.conflict")))
                         .child(
-                            button("theirs", "Versi disk", None, Look::Plain)
+                            button("theirs", tr("doc.theirs"), None, Look::Plain)
                                 .click(cx.listener(|s, _, window, cx| s.load_doc(window, cx))),
                         )
-                        .child(button("mine", "Versiku", None, Look::Plain).click(cx.listener(|s, _, window, cx| {
+                        .child(button("mine", tr("doc.mine"), None, Look::Plain).click(cx.listener(|s, _, window, cx| {
                             let text = s.editor.read(cx).value();
                             s.write_editor(text, window, cx);
                         }))),
@@ -203,24 +204,32 @@ impl Studio {
                     .min_h_0()
                     .child(Input::new(&self.editor).h_full().disabled(made).text_size(px(13.)).p(px(10.))),
             );
+        let writing = self.agents.get(&ep.id).is_some_and(|l| l.session.busy);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(rise(page, SharedString::from(format!("naskah-{}", ep.id)), 6.))
+            .child(rise(page, SharedString::from(format!("script-{}", ep.id)), 6.))
             .child(
                 footer(status, tip)
+                    .when(ep.stage == Stage::Script && !dirty, |d| {
+                        d.child(
+                            button("write-script", fill("doc.write", &[("agent", self.settings.agent.name)]), Some("spark"), Look::Plain)
+                                .tip(tr("task.write.tip"))
+                                .click_if(self.agent_program.is_some() && !writing, cx.listener(|s, _, window, cx| s.start_task(Task::Write, window, cx))),
+                        )
+                    })
                     .child(match self.doc {
-                        Doc::Voice => button("rebuild", "Buat ulang", Some("redo"), Look::Plain)
-                            .tip("Buat ulang teks bersih dari elevenlabs.txt.")
+                        Doc::Voice => button("rebuild", tr("doc.rebuild"), Some("redo"), Look::Plain)
+                            .tip(tr("doc.rebuild.tip"))
                             .click_if(idle, cx.listener(|s, _, window, cx| s.run_steps(vec![Step::VoiceText], window, cx))),
-                        _ => button("check", "Cek", Some("list"), Look::Plain)
-                            .tip("Periksa aturan naskah dengan check_narasi.py.")
+                        _ => button("check", tr("doc.check"), Some("list"), Look::Plain)
+                            .tip(tr("doc.check.tip"))
                             .click_if(idle, cx.listener(|s, _, window, cx| s.run_steps(vec![Step::CheckScript], window, cx))),
                     })
                     .child(
-                        self.copy_button("copy-all", "Salin", if dirty { Look::Plain } else { Look::Main })
-                            .tip(format!("Salin seluruh isi {}.", self.doc.file()))
+                        self.copy_button("copy-all", tr("copy"), if dirty { Look::Plain } else { Look::Main })
+                            .tip(fill("doc.copy.tip", &[("name", self.doc.file())]))
                             .click_if(
                                 !empty,
                                 cx.listener(|s, _, _, cx| {
@@ -230,7 +239,7 @@ impl Studio {
                             ),
                     )
                     .when(dirty, |d| {
-                        d.child(button("save", "Simpan", Some("check"), Look::Main).tip("⌘S").click_if(
+                        d.child(button("save", tr("save"), Some("check"), Look::Main).tip("⌘S").click_if(
                             !conflict,
                             cx.listener(|s, _, window, cx| {
                                 s.save(window, cx);

@@ -22,6 +22,8 @@ pub const ORANGE: u32 = 0xff9f5a;
 pub const PINK: u32 = 0xf08fb8;
 pub const CLEAR: u32 = 0x00000000;
 
+/// Commands, their output and commit hashes.
+pub const CODE: &str = "Menlo";
 /// Poppins, close to the lettering of the logo, for the word "Studio" next to it.
 pub const TITLE: &str = "Poppins";
 
@@ -34,8 +36,8 @@ pub fn logo_portrait() -> Arc<Image> {
 }
 
 pub fn setup(cx: &mut App) {
-    let poppins = Cow::Borrowed(include_bytes!("../../../engine/fonts/Poppins-Medium.ttf").as_slice());
-    cx.text_system().add_fonts(vec![poppins]).expect("Poppins from engine/fonts");
+    let poppins = Cow::Borrowed(include_bytes!("../../assets/fonts/Poppins-Medium.ttf").as_slice());
+    cx.text_system().add_fonts(vec![poppins]).expect("Poppins from assets/fonts");
 
     Theme::change(ThemeMode::Dark, None, cx);
     let t = Theme::global_mut(cx);
@@ -64,9 +66,11 @@ macro_rules! icons {
     };
 }
 icons!(
-    "alert", "bolt", "captions", "check", "clapper", "close", "copy", "film", "folder", "hash", "image", "layers", "left",
-    "list", "mic", "paste", "pause", "pencil", "phone", "play", "plus", "redo", "right", "scissors", "script", "search", "sent",
-    "spark", "spin", "stop", "target", "trash", "tray", "wave", "words"
+    "alert", "bolt", "book", "branch", "calendar", "captions", "check", "clapper", "clock", "close", "commit",
+    "copy", "down", "download", "film", "folder", "full", "gear", "hash", "home", "image", "layers", "left", "link",
+    "list", "mic", "music", "paste", "pause", "pencil", "people", "phone", "play", "plus", "redo", "right",
+    "scissors", "script", "search", "sent", "spark", "spin", "stop", "target", "terminal", "thought", "trash",
+    "tray", "upload", "user", "wave", "web", "window", "words"
 );
 
 pub struct Icons;

@@ -1,9 +1,9 @@
-//! Running one engine command: its output line by line, and a stop that also reaches its worker processes.
+//! Running one command: its output line by line, and a stop that also reaches its worker processes.
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write as _};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -25,9 +25,17 @@ pub enum Event {
 pub struct Running {
     group: i32,
     ended: Arc<AtomicBool>,
+    input: Option<ChildStdin>,
 }
 
 impl Running {
+    /// Send one line to a program started with `talk`.
+    pub fn say(&mut self, line: &str) -> io::Result<()> {
+        let pipe = self.input.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        writeln!(pipe, "{line}")?;
+        pipe.flush()
+    }
+
     pub fn stop(&self) {
         if !self.ended.load(Ordering::SeqCst) {
             // SAFETY: plain system call; the group was created by us in `start` and has not been reaped yet
@@ -43,13 +51,23 @@ impl Drop for Running {
 }
 
 pub fn start(cmd: &Cmd) -> io::Result<(Running, UnboundedReceiver<Event>)> {
+    spawn(cmd, Stdio::null())
+}
+
+/// Like `start`, for a program that also listens while it runs.
+pub fn talk(cmd: &Cmd) -> io::Result<(Running, UnboundedReceiver<Event>)> {
+    spawn(cmd, Stdio::piped())
+}
+
+fn spawn(cmd: &Cmd, input: Stdio) -> io::Result<(Running, UnboundedReceiver<Event>)> {
     let mut child = Command::new(&cmd.program)
         .args(&cmd.args)
         .current_dir(&cmd.cwd)
         .env("PATH", crate::media::tool_path())
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -58,7 +76,7 @@ pub fn start(cmd: &Cmd) -> io::Result<(Running, UnboundedReceiver<Event>)> {
     let out = forward(child.stdout.take().unwrap(), tx.clone());
     let err = forward(child.stderr.take().unwrap(), tx.clone());
     let ended = Arc::new(AtomicBool::new(false));
-    let running = Running { group: child.id() as i32, ended: ended.clone() };
+    let running = Running { group: child.id() as i32, ended: ended.clone(), input: child.stdin.take() };
     thread::spawn(move || {
         let _ = (out.join(), err.join());
         let ok = child.wait().is_ok_and(|s| s.success());
