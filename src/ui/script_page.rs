@@ -69,9 +69,10 @@ impl Studio {
         }
     }
 
-    /// Show the chosen file of the selected episode as it is on disk now.
+    /// Show the chosen file of the selected episode, or the guide being edited, as it is on disk now.
     pub(super) fn load_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.current().map(|e| e.dir.join(self.doc.file())) else {
+        let path = if self.in_library() { self.guide_in_editor() } else { self.current().map(|e| e.dir.join(self.doc.file())) };
+        let Some(path) = path else {
             self.opened = None;
             return;
         };
@@ -81,7 +82,8 @@ impl Studio {
             && !missing
         {
             self.opened = None;
-            return self.tell(fill("doc.not_opened", &[("name", self.doc.file()), ("why", &e.to_string())]), true, window, cx);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return self.tell(fill("doc.not_opened", &[("name", &name), ("why", &e.to_string())]), true, window, cx);
         }
         let disk = read.unwrap_or_default();
         self.editor.update(cx, |e, cx| e.set_value(disk.clone(), window, cx));
@@ -115,7 +117,9 @@ impl Studio {
         let Some(o) = &mut self.opened else { return true };
         if std::fs::read_to_string(&o.path).unwrap_or_default() != o.disk {
             o.conflict = true;
-            self.tab = Tab::Script;
+            if !self.in_library() {
+                self.tab = Tab::Script;
+            }
             self.tell(tr("doc.choose_first").into(), true, window, cx);
             return false;
         }
@@ -139,6 +143,29 @@ impl Studio {
                 false
             }
         }
+    }
+
+    /// Which version to keep, when the open file changed on disk too.
+    pub(super) fn conflict_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("conflict")
+            .tip(tr("doc.conflict.tip"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(RED))
+            .child(icon("alert", 14., RED))
+            .child(div().flex_1().text_size(px(12.)).child(tr("doc.conflict")))
+            .child(button("theirs", tr("doc.theirs"), None, Look::Plain).click(cx.listener(|s, _, window, cx| s.load_doc(window, cx))))
+            .child(button("mine", tr("doc.mine"), None, Look::Plain).click(cx.listener(|s, _, window, cx| {
+                let text = s.editor.read(cx).value();
+                s.write_editor(text, window, cx);
+            })))
     }
 
     pub(super) fn script_page(&mut self, ep: &Episode, cx: &mut Context<Self>) -> AnyElement {
@@ -173,31 +200,7 @@ impl Studio {
                     .tip(d.file())
                     .click(cx.listener(move |s, _, window, cx| s.open_doc(d, window, cx)))
             })))
-            .when(conflict, |d| {
-                d.child(
-                    div()
-                        .id("conflict")
-                        .tip(tr("doc.conflict.tip"))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(RED))
-                        .child(icon("alert", 14., RED))
-                        .child(div().flex_1().text_size(px(12.)).child(tr("doc.conflict")))
-                        .child(
-                            button("theirs", tr("doc.theirs"), None, Look::Plain)
-                                .click(cx.listener(|s, _, window, cx| s.load_doc(window, cx))),
-                        )
-                        .child(button("mine", tr("doc.mine"), None, Look::Plain).click(cx.listener(|s, _, window, cx| {
-                            let text = s.editor.read(cx).value();
-                            s.write_editor(text, window, cx);
-                        }))),
-                )
-            })
+            .children(conflict.then(|| self.conflict_bar(cx)))
             .child(
                 div()
                     .flex_1()

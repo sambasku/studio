@@ -559,7 +559,8 @@ impl Studio {
 
     fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        // the agent reads the files, not the editor; when they cannot be saved, the message stays where it is
+        if text.trim().is_empty() || !self.save(window, cx) {
             return;
         }
         self.composer.update(cx, |i, cx| i.set_value("", window, cx));

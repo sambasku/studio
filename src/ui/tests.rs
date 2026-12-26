@@ -771,6 +771,76 @@ fn the_library_takes_feedback_and_files_for_all_episodes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_guide_is_edited_in_the_library(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let skill = b.root().join("SKILL.md");
+    let head = "---\nname: video\n---\n";
+    fs::write(&skill, format!("{head}# Inti\n\nSatu.\n")).unwrap();
+    fs::write(b.root().join("AGENTS.md"), "# Aturan\n").unwrap();
+    let (studio, cx) = b.open(cx);
+    let read = || fs::read_to_string(&skill).unwrap();
+    let shown = |cx: &mut VisualTestContext| studio.read_with(cx, |s, cx| s.editor.read(cx).value().to_string());
+    let kind = |cx: &mut VisualTestContext, text: &str| {
+        studio.update_in(cx, |s, window, cx| s.editor.update(cx, |e, cx| e.set_value(text.to_string(), window, cx)));
+        cx.run_until_parked();
+    };
+    click(cx, "library");
+    wait(cx, &studio, |s| s.shelf.all.guides.len() == 2);
+    click(cx, "SKILL.md");
+    click(cx, "edit-guide");
+    // all of it, also what the reader leaves out
+    assert_eq!(shown(cx), read());
+    kind(cx, &format!("{head}# Inti\n\nDua.\n"));
+    click(cx, "save-guide");
+    assert_eq!(read(), format!("{head}# Inti\n\nDua.\n"));
+
+    // another guide: what was typed is kept first
+    kind(cx, &format!("{head}Tiga.\n"));
+    click(cx, "AGENTS.md");
+    assert_eq!(read(), format!("{head}Tiga.\n"));
+    assert!(studio.read_with(cx, |s, _| !s.shelf.editing && s.opened.is_none()));
+
+    // an agent changed it meanwhile: nothing is lost on either side, and the message waits
+    click(cx, "SKILL.md");
+    click(cx, "edit-guide");
+    kind(cx, "punyaku\n");
+    fs::write(&skill, "punya agent\n").unwrap();
+    click(cx, "done-guide");
+    assert!(studio.read_with(cx, |s, _| s.shelf.editing && s.opened.as_ref().unwrap().conflict));
+    click(cx, "27_acara");
+    assert_eq!(selected(cx, &studio), "library");
+    write_to_agent(cx, &studio, "Tambah satu aturan");
+    assert_eq!(studio.read_with(cx, |s, cx| (s.composer.read(cx).value().to_string(), s.agents.len())), ("Tambah satu aturan".into(), 0));
+    assert_eq!(read(), "punya agent\n");
+    click(cx, "mine");
+    assert_eq!(read(), "punyaku\n");
+    click(cx, "done-guide");
+    assert!(studio.read_with(cx, |s, _| s.shelf.reading.as_ref().is_some_and(|(_, t)| t.contains("punyaku")) && !s.shelf.editing));
+
+    // the script of an episode is in the editor again afterwards
+    click(cx, "27_acara");
+    assert!(studio.read_with(cx, |s, _| s.opened.as_ref().unwrap().path.starts_with(b.ep("27_acara"))));
+
+    // in a workspace only its own rules can be changed
+    let main = tempfile::tempdir().unwrap();
+    for dir in ["videos", "engine"] {
+        fs::create_dir(main.path().join(dir)).unwrap();
+    }
+    fs::write(main.path().join("engine/config.py"), "").unwrap();
+    studio.update(cx, |s, _| s.settings.content = Some(main.path().into()));
+    assert!(studio.read_with(cx, |s, _| s.main_of().is_some()));
+    click(cx, "library");
+    studio.update_in(cx, |s, window, cx| {
+        let guide = s.shelf.all.guides.iter().find(|g| g.name == "SKILL.md").cloned();
+        s.show_guide(guide, true, window, cx);
+        assert!(s.shelf.reading.is_some() && !s.shelf.editing && s.opened.is_none(), "it is only read");
+    });
+    click(cx, "AGENTS.md");
+    click(cx, "edit-guide");
+    assert!(studio.read_with(cx, |s, _| s.shelf.editing));
+}
+
+#[gpui::test]
 fn finished_work_is_heard(cx: &mut TestAppContext) {
     let b = Bench::new();
     fs::write(b.ep("27_acara").join("elevenlabs.txt"), "").unwrap();

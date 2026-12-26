@@ -168,17 +168,18 @@ Nama di atas kolom pencarian menunjukkan episode siapa yang sedang dibuka. **Mai
 - Workspace adalah folder terpisah dengan `videos/`, `notes.md`, dan aturannya sendiri di `AGENTS.md`. Nomor episodenya mulai dari 01, dan sesi agent-nya juga terpisah.
 - Engine, panduan, karakter, dan musik tersambung ke repo utama, tidak disalin. Begitu repo utama di-pull, semua workspace ikut terbaru. Di Windows, file seperti `SKILL.md` disalin ulang setiap kali workspace dibuka.
 - Agent diberi tahu bahwa isi repo utama hanya untuk dibaca. Studio menolak perubahan file di sana lewat alat edit agent. Perintah terminal tetap mengikuti mode izin, jadi periksa perintahnya sebelum memilih Allow, terutama di mode `Auto`.
-- Masukan yang ditulis di Library sebuah workspace menjadi aturan workspace itu saja. Karakter dan musik baru ditambahkan dari **Main content**.
+- Masukan yang ditulis di **Guides & Library** sebuah workspace menjadi aturan workspace itu saja, dan hanya `AGENTS.md`-nya yang bisa diedit di sana. Karakter dan musik baru ditambahkan dari **Main content**.
 - Workspace belum menjadi repo Git. Kalau mau disimpan di GitHub, jalankan `git init` di foldernya; `.gitignore`-nya sudah melewatkan semua yang dipinjam. Di komputer lain, clone lalu pilih **Open existing...**, dan Studio menyambungkannya ke repo utama di sana.
 - Tanda silang di daftar hanya mengeluarkan workspace dari daftar, foldernya tetap ada.
 
-## Library (⌘0)
+## Guides & Library (⌘0)
 
 ![Library](docs/library.jpg)
 
 Tempat untuk hal yang berlaku bagi semua episode berikutnya: panduan (`SKILL.md` dan `skill/`), karakter, dan musik. Tulis masukanmu, misalnya "hook jangan mulai dengan pertanyaan", lalu Claude mengubah panduan atau menambah aset di repo konten. Gambar karakter dan MP3 bisa diseret ke halaman ini.
 
-- Di kanan ada isinya sekarang: panduan bisa dibaca, musik bisa diputar.
+- Di kanan ada isinya sekarang: panduan bisa dibaca dan diedit, musik bisa diputar.
+- **Edit panduan langsung:** klik `SKILL.md`, `AGENTS.md`, atau file `skill/`, lalu **Edit**. **Save** (⌘S) menyimpan, **Done** menyimpan lalu kembali ke tampilan baca. Kalau agent mengubah file yang sama saat kamu mengetik, Studio bertanya versi mana yang dipakai.
 - File yang kamu berikan disalin dulu ke `work/inbox` di folder konten, yang tidak ikut ke repo. Claude yang memindahkannya ke tempatnya.
 - Perubahannya belum terkirim sampai kamu Push, jadi bisa dicek dulu.
 
@@ -230,7 +231,7 @@ Di Windows dan Linux, ⌘ adalah Ctrl.
 | ⌘V | Tempel gambar atau file |
 | ⌘S | Simpan teks |
 | ⌘1 sampai ⌘5 | Pindah tab |
-| ⌘0 | Library |
+| ⌘0 | Guides & Library |
 | ⌘, | Settings |
 | ⇧⌘L, ⇧⌘P | Pull, buka dialog Git |
 | ↑ ↓ | Pindah episode |
