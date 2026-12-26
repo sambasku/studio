@@ -130,6 +130,32 @@ fn selected(cx: &mut VisualTestContext, studio: &Entity<Studio>) -> String {
 }
 
 #[gpui::test]
+fn a_right_click_on_an_episode_offers_show_in_finder(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    let p = at(cx, "26_kata");
+    cx.simulate_mouse_down(p, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(p, MouseButton::Right, Modifiers::none());
+    assert!(cx.debug_bounds("show-in-finder").is_some(), "right-click opens Show in Finder");
+    click(cx, "show-in-finder");
+    assert!(studio.read_with(cx, |s, _| s.row_menu.is_none()), "the menu closes after the folder is shown");
+    assert_eq!(selected(cx, &studio), "26_kata");
+    cx.simulate_mouse_down(p, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(p, MouseButton::Right, Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    assert!(studio.read_with(cx, |s, _| s.row_menu.is_none()), "Escape closes the menu");
+}
+
+#[gpui::test]
+fn the_version_is_on_the_front_of_the_sidebar(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (_studio, cx) = b.open(cx);
+    let version = cx.debug_bounds("app-version").expect("the version sits in the sidebar footer without opening Settings");
+    let stage = cx.debug_bounds("only-sent").expect("the stage counts sit in the footer");
+    assert!((version.center().y - stage.center().y).abs() < px(8.), "the version sits in the footer beside the stage counts");
+}
+
+#[gpui::test]
 fn the_oldest_episode_is_at_the_bottom(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);

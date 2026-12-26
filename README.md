@@ -23,7 +23,7 @@ Aplikasinya belum ditandatangani lewat Apple atau Microsoft, jadi sistem bertany
 
 ### Pembaruan
 
-Studio menanyakan versi baru ke GitHub Releases saat dibuka dan tiap 6 jam. Kalau ada, tombol **Update** muncul di bawah daftar episode dan di Settings > Version. Tombol itu mengunduh file untuk sistemmu, mencocokkan SHA-256-nya dengan yang tercatat di GitHub, lalu menukar aplikasinya. Pekerjaanmu tidak terganggu; versi baru terbuka setelah kamu menekan **Restart**. Kalau gagal di tengah jalan, versi lama tetap dipakai.
+Nomor versi tampil di footer sidebar, di kanan jumlah tahap. Studio menanyakan versi baru ke GitHub Releases saat dibuka dan tiap 6 jam. Kalau ada, tombol **Update** muncul di bawah daftar episode dan di Settings > Version. Tombol itu mengunduh file untuk sistemmu, mencocokkan SHA-256-nya dengan yang tercatat di GitHub, lalu menukar aplikasinya. Pekerjaanmu tidak terganggu; versi baru terbuka setelah kamu menekan **Restart**. Kalau gagal di tengah jalan, versi lama tetap dipakai.
 
 - Di macOS, aplikasinya harus sudah dipindahkan ke Applications.
 - Versi 0.0.1 belum punya tombol ini, jadi versi berikutnya masih diunduh sendiri.
@@ -75,6 +75,7 @@ Kalau agent hanya menjawab clue-nya tanpa membuat folder episode, klik **Make th
 
 - **Category** (kanan atas, tanda #): satu kategori per episode, namanya bebas. Kategori yang sudah dipakai muncul sebagai pilihan. Tombolnya ada di bawah kolom pencarian; klik untuk melihat episode kategori itu saja. Tandanya disimpan di `metadata.json`.
 - **Archive** (di baris daftar saat pointer di atasnya, atau di kanan atas): episode hilang dari daftar, foldernya tidak dipindah. Yang diarsipkan terlihat lewat tombol arsip di bawah daftar, dan bisa dikembalikan dari sana. Tandanya disimpan di `metadata.json`.
+- **Show in Finder**: klik kanan baris episode, lalu pilih itu. Foldernya terbuka di Finder, atau di Explorer pada Windows.
 - **Delete** (kanan atas): setelah kamu setuju, folder episode dan sesi agent-nya pindah ke Trash atau Recycle Bin, jadi masih bisa dikembalikan.
 
 Setiap episode punya sesi sendiri. Claude diberi tahu episode mana yang dibahas dan diminta hanya mengubah folder itu; perubahan di `engine/` atau episode lain harus ditanyakan dulu.

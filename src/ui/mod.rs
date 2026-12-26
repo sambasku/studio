@@ -201,6 +201,8 @@ pub struct Studio {
     switching: bool,
     /// Maestro asks which agent should capture, before the session starts
     picking_agent: bool,
+    /// right-click on an episode: where the menu is, and which folder it opens
+    row_menu: Option<sidebar::RowMenu>,
     /// VoiceStudio was asked to open
     opening_voice: bool,
     /// the episode that goes to the Trash when the person says so
@@ -455,6 +457,7 @@ impl Studio {
             choosing: None,
             switching: false,
             picking_agent: false,
+            row_menu: None,
             opening_voice: false,
             deleting: None,
             sorting: None,
@@ -535,6 +538,7 @@ impl Studio {
         (self.viewer, self.video, self.create, self.send) = (None, None, None, None);
         (self.choosing, self.deleting, self.sorting, self.spaces) = (None, None, None, None);
         self.picking_agent = false;
+        self.row_menu = None;
         // on the first page the settings are the page
         if self.root.is_some() {
             self.prefs = None;
@@ -543,7 +547,7 @@ impl Studio {
 
     fn dialog_open(&self) -> bool {
         let small = self.create.is_some() || self.send.is_some() || self.choosing.is_some() || self.deleting.is_some() || self.picking_agent;
-        small || self.sorting.is_some() || self.spaces.is_some() || self.viewer.is_some() || self.prefs.is_some()
+        small || self.sorting.is_some() || self.spaces.is_some() || self.viewer.is_some() || self.prefs.is_some() || self.row_menu.is_some()
     }
 
     /// Draw again and again while something moves. Not at the full rate of the screen: a render needs the processor.
@@ -1102,6 +1106,10 @@ impl Studio {
         if std::mem::take(&mut self.full) && window.is_fullscreen() {
             window.toggle_fullscreen();
             // Escape goes back one step at a time
+            return cx.notify();
+        }
+        if self.row_menu.take().is_some() {
+            self.focus.focus(window);
             return cx.notify();
         }
         // it can lie over another dialog
@@ -1672,6 +1680,7 @@ impl Render for Studio {
             .children(viewer)
             .children(dialog)
             .children(choosing)
-            .children(picking_agent))
+            .children(picking_agent)
+            .children(self.row_menu(window, cx)))
     }
 }

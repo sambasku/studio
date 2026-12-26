@@ -4,6 +4,13 @@ use super::widgets::*;
 use super::*;
 use studio::text::{fill, tr};
 
+/// Where a right-click opened the episode menu, and which episode it is for.
+#[derive(Clone)]
+pub(super) struct RowMenu {
+    pub id: String,
+    pub at: Point<Pixels>,
+}
+
 impl Studio {
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.visible(cx).len();
@@ -125,8 +132,15 @@ impl Studio {
             .justify_between()
             .border_t_1()
             .border_color(rgb(LINE))
-            .children(chips)
-            .children(shelf)
+            .child(div().flex().items_center().children(chips).children(shelf))
+            .child(
+                div()
+                    .id("app-version")
+                    .debug_selector(|| "app-version".into())
+                    .flex_none()
+                    .font_family(letters())
+                    .child(chip(studio::update::VERSION)),
+            )
     }
 
     /// What all episodes share, above them.
@@ -205,6 +219,15 @@ impl Studio {
             .on_click(cx.listener(move |s, _, window, cx| {
                 s.select(id.clone(), window, cx);
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let id = ep.id.clone();
+                cx.listener(move |s, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    s.select(id.clone(), window, cx);
+                    s.row_menu = Some(RowMenu { id: id.clone(), at: e.position });
+                    cx.notify();
+                })
+            })
             .tip(match crew.is_empty() {
                 true => format!("{} ({})", ep.title, ep.stage.label()),
                 false => format!("{} ({}) · {}", ep.title, ep.stage.label(), overview_page::names(&crew)),
@@ -244,5 +267,68 @@ impl Studio {
                     .group_hover("episode", |s| s.visible())
                     .child(self.row_button(ep, cx)),
             )
+    }
+
+    /// The menu a right-click opens on an episode: show its folder.
+    pub(super) fn row_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let menu = self.row_menu.clone()?;
+        let dir = self.episodes.iter().find(|e| e.id == menu.id)?.dir.clone();
+        let view = window.viewport_size();
+        let (w, h) = (px(168.), px(34.));
+        let x = menu.at.x.min(view.width - w - px(8.)).max(px(8.));
+        let y = menu.at.y.min(view.height - h - px(8.)).max(px(8.));
+        Some(
+            div()
+                .id("row-menu")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| {
+                    s.row_menu = None;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|s, _, _, cx| {
+                    s.row_menu = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("row-menu-card")
+                        .absolute()
+                        .left(x)
+                        .top(y)
+                        .w(w)
+                        .p(px(4.))
+                        .rounded(px(8.))
+                        .bg(rgb(SIDE))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id("show-in-finder")
+                                .debug_selector(|| "show-in-finder".into())
+                                .h(px(26.))
+                                .w_full()
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .hover(|s| s.bg(rgb(RAISED)))
+                                .child(icon("folder", 12., DIM))
+                                .child(tr("show_in_finder"))
+                                .click(cx.listener(move |s, _, _, cx| {
+                                    s.row_menu = None;
+                                    #[cfg(not(test))]
+                                    cx.reveal_path(&dir);
+                                    #[cfg(test)]
+                                    let _ = &dir;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
     }
 }
