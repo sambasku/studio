@@ -114,9 +114,11 @@ Riwayatnya seperti daftar commit di GitHub. Isinya diambil dari `notes.md`, bagi
 
 #### Ambil layar SambasKu dengan Maestro
 
-Di **Assets > Requirements**, klik **Screenshot** untuk satu gambar PNG atau **Record** untuk rekaman MP4. **Capture missing** meminta agent mengerjakan semua kebutuhan layar yang belum dicentang atau kehilangan file, termasuk yang opsional. Kebutuhan suara dilewati.
+Di **Assets > Requirements**, pilih dulu agent di baris **Maestro**, lalu klik **Screenshot** untuk satu gambar PNG atau **Record** untuk rekaman MP4. **Capture missing** meminta agent itu mengerjakan semua kebutuhan layar yang belum dicentang atau kehilangan file, termasuk yang opsional. Kebutuhan suara dilewati. Kalau episode sudah punya sesi, agent-nya tetap yang itu sampai sesi baru dimulai.
 
 Agent membaca `requirement.md`, naskah dan kode di folder `mobile/` untuk menentukan langkahnya. Ikuti prosesnya di **Agent**. Kalau mode izin meminta persetujuan, periksa perintahnya sebelum menyetujui. Studio menjalankan Maestro dan memeriksa format serta orientasi file. Agent diminta meninjau hasilnya sebelum menautkan file ke `input/` dan mencentang barisnya. File lama tetap ada. Buka hasilnya di **Screens** untuk mengecek teks, gerakan, dan durasi.
+
+Sebelum merekam, Studio memaksa emulator `SambasKu_Studio` ke tema gelap dan menyetel aplikasi staging ke dark, supaya layar baru selaras dengan konten episode sebelumnya.
 
 Pakai mode tamu atau akun demo khusus dengan data fiktif. Jangan masukkan akun pribadi atau mengirim data sungguhan. Kalau layar perlu akses yang belum tersedia, agent diminta membiarkan barisnya terbuka.
 

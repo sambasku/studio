@@ -294,6 +294,9 @@
   "model.tip": "{now}. Click to choose the model and the effort.",
   "model.title": "{agent}: model and effort",
 
+  "capture.agent.locked": "{agent} already has this episode. Start a new session to use another agent.",
+  "capture.agent.tip": "{agent}. Click to choose which agent captures the screens.",
+  "capture.agent.title": "Agent",
   "capture.title": "Maestro",
   "capture.shot": "Screenshot",
   "capture.shot.tip": "Ask the agent to capture this screen as a PNG on the Studio emulator.",

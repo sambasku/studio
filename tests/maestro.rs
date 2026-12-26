@@ -115,3 +115,32 @@ fn a_retake_replaces_only_a_missing_studio_link() {
     assert!(result.contains("`input/detail.mp4`") && result.contains("`input/baru.png`"));
     assert!(!result.contains("lama.png"));
 }
+
+#[test]
+fn night_mode_and_the_app_theme_can_be_read_without_a_device() {
+    assert!(maestro::night_is_on("Night mode: yes"));
+    assert!(maestro::night_is_on("Night mode: true"));
+    assert!(!maestro::night_is_on("Night mode: no"));
+    let fresh = maestro::with_dark_theme("");
+    assert!(fresh.contains("flutter.themeMode") && fresh.contains(">dark<"));
+    let light = r#"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="flutter.themeMode">light</string>
+    <string name="other">keep</string>
+</map>
+"#;
+    let dark = maestro::with_dark_theme(light);
+    assert!(dark.contains("<string name=\"flutter.themeMode\">dark</string>"));
+    assert!(!dark.contains(">light<"));
+    assert!(dark.contains("keep"));
+    let missing = maestro::with_dark_theme("<map>\n</map>\n");
+    assert!(missing.contains("<string name=\"flutter.themeMode\">dark</string>"));
+    let broken = maestro::with_dark_theme("not xml");
+    assert!(broken.contains("</map>") && broken.contains(">dark<"));
+    let unclosed = maestro::with_dark_theme("<map>\n    <string name=\"flutter.themeMode\">light\n</map>\n");
+    assert!(unclosed.contains("<string name=\"flutter.themeMode\">dark</string>"));
+    let no_open = maestro::with_dark_theme("name=\"flutter.themeMode\">light</string>\n</map>\n");
+    assert!(no_open.contains("<string name=\"flutter.themeMode\">dark</string>"));
+    let no_gt = maestro::with_dark_theme("<map>\n    <string name=\"flutter.themeMode\"\n</map>\n");
+    assert!(no_gt.contains("<string name=\"flutter.themeMode\">dark</string>"));
+}

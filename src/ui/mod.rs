@@ -199,6 +199,8 @@ pub struct Studio {
     choosing: Option<Choosing>,
     /// the other agents are shown in place of the one that works here
     switching: bool,
+    /// Maestro asks which agent should capture, before the session starts
+    picking_agent: bool,
     /// VoiceStudio was asked to open
     opening_voice: bool,
     /// the episode that goes to the Trash when the person says so
@@ -452,6 +454,7 @@ impl Studio {
             menus: HashMap::new(),
             choosing: None,
             switching: false,
+            picking_agent: false,
             opening_voice: false,
             deleting: None,
             sorting: None,
@@ -531,6 +534,7 @@ impl Studio {
     fn close_dialogs(&mut self) {
         (self.viewer, self.video, self.create, self.send) = (None, None, None, None);
         (self.choosing, self.deleting, self.sorting, self.spaces) = (None, None, None, None);
+        self.picking_agent = false;
         // on the first page the settings are the page
         if self.root.is_some() {
             self.prefs = None;
@@ -538,7 +542,7 @@ impl Studio {
     }
 
     fn dialog_open(&self) -> bool {
-        let small = self.create.is_some() || self.send.is_some() || self.choosing.is_some() || self.deleting.is_some();
+        let small = self.create.is_some() || self.send.is_some() || self.choosing.is_some() || self.deleting.is_some() || self.picking_agent;
         small || self.sorting.is_some() || self.spaces.is_some() || self.viewer.is_some() || self.prefs.is_some()
     }
 
@@ -1102,6 +1106,7 @@ impl Studio {
         }
         // it can lie over another dialog
         if self.choosing.take().is_none() {
+            self.picking_agent = false;
             self.close_dialogs();
             self.rename = None;
         }
@@ -1581,6 +1586,7 @@ impl Render for Studio {
             self.prefs.as_ref().filter(|_| !first).map(|p| fade(self.settings_dialog(p, cx), "settings-fade"))
         };
         let choosing = self.choosing.as_ref().map(|c| fade(self.model_dialog(c, cx), "model-fade"));
+        let picking_agent = self.picking_agent.then(|| fade(self.capture_agent_dialog(cx), "capture-agent-fade"));
         div()
             .key_context("Studio")
             .track_focus(&self.focus)
@@ -1665,6 +1671,7 @@ impl Render for Studio {
             ))
             .children(viewer)
             .children(dialog)
-            .children(choosing))
+            .children(choosing)
+            .children(picking_agent))
     }
 }

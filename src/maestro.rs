@@ -13,6 +13,9 @@ use std::{fs, io, thread};
 const AVD: &str = "SambasKu_Studio";
 const DEVICE: &str = "emulator-5584";
 const APP: &str = "com.iamutaki.sambasku.staging";
+const THEME_KEY: &str = "flutter.themeMode";
+const PREFS_FILE: &str = "shared_prefs/FlutterSharedPreferences.xml";
+const PREFS_REMOTE: &str = "/data/local/tmp/sambasku-studio-theme.xml";
 
 pub fn missing_tool() -> Option<&'static str> {
     ["maestro", "adb", "ffprobe"]
@@ -146,6 +149,72 @@ fn adb(args: &[&str]) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// `cmd uimode night` answers with yes or no.
+pub fn night_is_on(said: &str) -> bool {
+    let lower = said.to_ascii_lowercase();
+    lower.contains("yes") || lower.contains("true")
+}
+
+/// Flutter stores the in-app theme as `flutter.themeMode`. Previous captures used dark.
+pub fn with_dark_theme(xml: &str) -> String {
+    let dark = format!("<string name=\"{THEME_KEY}\">dark</string>");
+    if xml.trim().is_empty() || !xml.contains("</map>") {
+        return format!("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    {dark}\n</map>\n");
+    }
+    if let Some(next) = replace_theme(xml, &dark) {
+        return next;
+    }
+    xml.replacen("</map>", &format!("    {dark}\n</map>"), 1)
+}
+
+fn replace_theme(xml: &str, dark: &str) -> Option<String> {
+    let key = format!("name=\"{THEME_KEY}\"");
+    let at = xml.find(&key)?;
+    let open = xml[..at].rfind('<')?;
+    let close = xml[at..].find('>')? + at;
+    let end = xml[close..].find("</string>")? + close + "</string>".len();
+    let mut out = String::new();
+    out.push_str(&xml[..open]);
+    out.push_str(dark);
+    out.push_str(&xml[end..]);
+    Some(out)
+}
+
+fn force_night() -> io::Result<()> {
+    adb(&["shell", "cmd", "uimode", "night", "yes"])?;
+    let said = adb(&["shell", "cmd", "uimode", "night"])?;
+    if night_is_on(&said) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "Could not set the Studio emulator to dark theme. Check SambasKu_Studio and try again.",
+        ))
+    }
+}
+
+/// A previous Light choice in the app would ignore night mode. Debug staging builds allow run-as.
+fn darken_app() {
+    let current = adb(&["shell", "run-as", APP, "cat", PREFS_FILE]).unwrap_or_default();
+    let next = with_dark_theme(&current);
+    let Ok(dir) = tempfile::tempdir() else { return };
+    let path = dir.path().join("theme.xml");
+    if fs::write(&path, next).is_err() {
+        return;
+    }
+    let pushed = system::program("adb")
+        .args(["-s", DEVICE, "push"])
+        .arg(&path)
+        .arg(PREFS_REMOTE)
+        .output();
+    if !pushed.is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let _ = adb(&["shell", "chmod", "644", PREFS_REMOTE]);
+    let _ = adb(&["shell", "run-as", APP, "mkdir", "-p", "shared_prefs"]);
+    let _ = adb(&["shell", "run-as", APP, "cp", PREFS_REMOTE, PREFS_FILE]);
+    let _ = adb(&["shell", "rm", "-f", PREFS_REMOTE]);
+}
+
 fn prepare() -> io::Result<()> {
     let list = system::program("adb").arg("devices").output()?;
     if !list.status.success() {
@@ -193,6 +262,8 @@ fn prepare() -> io::Result<()> {
             "Install the staging APK built with SCREENSHOT_MODE=true on SambasKu_Studio first.",
         ));
     }
+    force_night()?;
+    darken_app();
     // The staging package and the Android activity have different namespaces.
     let component = format!("{APP}/com.iamutaki.sambasku.MainActivity");
     let status = adb(&["shell", "am", "start", "-W", "-S", "-n", &component])?;

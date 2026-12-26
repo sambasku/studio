@@ -183,6 +183,35 @@ fn capture_missing_opens_the_episode_agent(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn capture_lets_the_agent_be_chosen_first(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    fs::write(b.root().join("stream"), include_str!("../../tests/acp.jsonl")).unwrap();
+    let (studio, cx) = b.open(cx);
+    studio.update(cx, |s, cx| {
+        s.installed = HashSet::from(["claude", "hermes"]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("capture-agent").is_some(), "the agent is chosen before a capture starts");
+    click(cx, "capture-agent");
+    cx.run_until_parked();
+    click(cx, "capture-agent-hermes");
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |s, _| !s.picking_agent && s.settings.agent.id == "hermes"));
+    assert_eq!(Settings::load(b.root().join("settings.json")).agent.id, "hermes");
+    click(cx, "capture-all");
+    wait(cx, &studio, |s| s.agents.get("27_acara").is_some_and(|l| !l.session.asks.is_empty()));
+    assert!(studio.read_with(cx, |s, _| {
+        s.tab == Tab::Agent && s.agents["27_acara"].clue() == tr("capture.all") && s.agents["27_acara"].session.agent().id == "hermes"
+    }));
+    click(cx, "tab-assets");
+    cx.run_until_parked();
+    click(cx, "capture-agent");
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |s, _| !s.picking_agent), "a session keeps its agent");
+}
+
+#[gpui::test]
 fn a_file_dropped_on_the_checklist_is_named_and_ticked(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);

@@ -483,6 +483,103 @@ impl Studio {
         self.ask_agent(&label, prompt, window, cx);
     }
 
+    /// A session that has begun keeps its agent. Before that, Maestro can still pick one.
+    fn capture_agent_locked(&self) -> bool {
+        self.selected.as_ref().and_then(|id| self.agents.get(id)).is_some_and(|live| live.session.has_agent())
+    }
+
+    fn capture_agents(&self) -> Vec<&'static studio::agent::Agent> {
+        let now = self.agent_here();
+        studio::agent::AGENTS.iter().filter(|a| a.id == now.id || self.installed.contains(a.id)).collect()
+    }
+
+    fn capture_agent_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let agent = self.agent_here();
+        let locked = self.capture_agent_locked();
+        let others = self.capture_agents().len() > 1;
+        let tip = if locked {
+            fill("capture.agent.locked", &[("agent", agent.name)])
+        } else {
+            fill("capture.agent.tip", &[("agent", agent.name)])
+        };
+        div()
+            .id("capture-agent")
+            .debug_selector(|| "capture-agent".into())
+            .h(px(20.))
+            .max_w(px(120.))
+            .px(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(5.))
+            .bg(rgb(ACTIVE))
+            .text_size(px(11.))
+            .text_color(rgb(DIM))
+            .when(!locked, |d| d.hover(|s| s.text_color(rgb(TEXT))))
+            .child(div().min_w_0().child(div().one_line().child(agent.name)))
+            .when(others && !locked, |d| d.child(icon("down", 10., DIM)))
+            .tip(tip)
+            .when(others && !locked, |d| {
+                d.click(cx.listener(|s, _, _, cx| {
+                    s.picking_agent = true;
+                    cx.notify();
+                }))
+            })
+    }
+
+    pub(super) fn capture_agent_dialog(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let now = self.agent_here();
+        let rows: Vec<_> = self
+            .capture_agents()
+            .into_iter()
+            .enumerate()
+            .map(|(i, agent)| {
+                let on = agent.id == now.id;
+                div()
+                    .id(("capture-agent-row", i))
+                    .debug_selector(|| format!("capture-agent-{}", agent.id))
+                    .h(px(27.))
+                    .w_full()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .map(|d| if on { d.bg(rgb(ACTIVE)) } else { d.hover(|s| s.bg(rgb(RAISED))) })
+                    .child(icon(if on { "check" } else { "spark" }, 12., if on { YELLOW } else { DIM }))
+                    .child(agent.name)
+                    .click(cx.listener(move |s, _, window, cx| {
+                        s.choose_agent(agent, window, cx);
+                        s.picking_agent = false;
+                        cx.notify();
+                    }))
+            })
+            .collect();
+        let card = div()
+            .id("capture-agent-card")
+            .w(px(280.))
+            .p(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .rounded(px(10.))
+            .bg(rgb(SIDE))
+            .border_1()
+            .border_color(rgb(LINE))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tr("capture.agent.title")))
+                    .child(icon_button("close-capture-agent", "close", tr("close")).click(cx.listener(|s, _, window, cx| s.close_overlay(window, cx)))),
+            )
+            .child(div().flex().flex_col().gap(px(1.)).children(rows));
+        overlay("capture-agent-dialog", cx).child(rise(card, "capture-agent-in", 10.))
+    }
+
     fn needs_section(&self, ep: &Episode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let missing = ep.needs.iter().filter(|n| maestro::missing(n)).count();
         let done = ep.needs.iter().filter(|n| n.done).count();
@@ -519,6 +616,7 @@ impl Studio {
                     div().flex().items_center().gap(px(6.)).py(px(3.))
                         .child(icon("phone", 13., YELLOW))
                         .child(note(tr("capture.title")).text_color(rgb(TEXT)))
+                        .child(self.capture_agent_button(cx))
                         .child(div().flex_1())
                         .child(button("capture-all", tr("capture.all"), Some("spark"), Look::Plain)
                             .tip(tr("capture.all.tip"))
