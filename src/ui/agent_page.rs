@@ -857,10 +857,21 @@ impl Studio {
         let body = |size: f32, color| div().flex_1().min_w_0().text_size(px(size)).line_height(px(size + 6.5)).text_color(rgb(color));
         let Some(item) = live.session.items.get(i) else { return div().into_any_element() };
         match item {
-            Item::Asked(text) => row()
-                .child(lead("user", DIM))
-                .child(body(12.5, TEXT).px(px(10.)).py(px(6.)).rounded(px(8.)).bg(rgb(RAISED)).child(text.clone()))
-                .into_any_element(),
+            Item::Asked(text) => {
+                let id = SharedString::from(format!("asked-{}-{i}", live.turn));
+                row()
+                    .child(lead("user", DIM))
+                    .child(
+                        body(12.5, TEXT)
+                            .debug_selector(|| format!("asked-{i}"))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(rgb(RAISED))
+                            .child(TextView::html(id, asked_html(text), window, cx).selectable(true)),
+                    )
+                    .into_any_element()
+            }
             Item::Thought { text, tokens, started, seconds } => {
                 let title = match seconds {
                     Some(0) => tr("agent.thought.short").into(),
@@ -1140,4 +1151,11 @@ fn tool_body(id: impl Into<ElementId>, tool: &Tool) -> Div {
         lines.push(div().child(tr("agent.no_output")));
     }
     code_block(id).children(lines).when(hidden > 0, |d| d.child(fill("agent.more_lines", &[("n", &hidden.to_string())]))).scrolls()
+}
+
+/// The message as it was sent: HTML, so Markdown does not rewrite it, and `pre`, which alone keeps lines and spaces.
+fn asked_html(text: &str) -> String {
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    // the text view reads what is in a `pre` twice
+    format!("<pre>{}</pre>", escape(&escape(text)))
 }

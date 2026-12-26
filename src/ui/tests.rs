@@ -353,6 +353,31 @@ fn a_session_is_still_there_after_the_app_was_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_sent_message_can_be_selected(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let (studio, cx) = b.open(cx);
+    click(cx, "tab-agent");
+    click(cx, "task-produce");
+    wait(cx, &studio, |s| !s.agents["27_acara"].session.items.is_empty());
+    assert!(cx.debug_bounds("asked-0").is_some(), "the sent message is on screen so it can be selected and copied");
+}
+
+#[gpui::test]
+fn a_sent_message_keeps_its_lines(cx: &mut TestAppContext) {
+    let b = Bench::new();
+    let log = studio::sessions::Log::new(&b.root(), &b.root(), "27_acara");
+    for text in ["satu", "satu\ndua\n  tiga", "<!--\n&\n-->"] {
+        log.add(&serde_json::json!({"type": "user", "message": {"content": text}}).to_string());
+    }
+    let (_studio, cx) = b.open(cx);
+    click(cx, "tab-agent");
+    let mut height = |name| cx.debug_bounds(name).expect("the message is on screen").size.height;
+    let (one, three, tags) = (height("asked-0"), height("asked-1"), height("asked-2"));
+    assert!(three > one + px(30.), "three lines are higher than one: {three} and {one}");
+    assert_eq!(tags, three, "a tag in the message is text");
+}
+
+#[gpui::test]
 fn always_allow_stops_the_questions(cx: &mut TestAppContext) {
     let b = Bench::new();
     let (studio, cx) = b.open(cx);
