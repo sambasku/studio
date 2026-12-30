@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="sambasku-v2.svg" alt="SambasKu" width="160" />
+</p>
+
 # SambasKu Studio
 
 Aplikasi untuk mengurus episode SambasKu dari satu clue sampai video jadi: episode baru, naskah, suara dan layar, produksi, lalu push. Platform utamanya macOS, dan berjalan juga di Windows dan Linux. Agent bawaannya Claude dan bisa diganti, dan semua yang ia kerjakan terlihat di dalam aplikasi. Dibuat dengan Rust dan [GPUI](https://www.gpui.rs).
